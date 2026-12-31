@@ -8,6 +8,7 @@ pub enum Screen {
     Jobs
     Add
     Detail
+    Settings
 }
 
 pub enum AppMsg {
@@ -32,6 +33,8 @@ pub enum AppMsg {
     RequestDelete
     ConfirmDelete(u64)
     CancelDelete
+    TriggerExport
+    TriggerImport
 }
 
 pub struct AppModel {
@@ -46,6 +49,8 @@ pub struct AppModel {
     dup_pending_missed: bool = false
     confirm_delete: bool = false
     dirty_rev: u64 = 0u64
+    export_seq: u32 = 0u32
+    import_seq: u32 = 0u32
 
     f_company: ui.TextField = ui.TextField {}
     f_phone: ui.TextField = ui.TextField {}
@@ -176,10 +181,12 @@ fn draw_nav(s: AppModel, mut v: ui.View<AppMsg>) {
     let today_kind: ui.kit.ButtonKind = if s.screen == .Today { .Primary } else { .Secondary }
     let jobs_kind: ui.kit.ButtonKind = if s.screen == .Jobs { .Primary } else { .Secondary }
     let add_kind: ui.kit.ButtonKind = if s.screen == .Add { .Primary } else { .Secondary }
-    v.row("nav", ui.Box { gap: 8.0 }) { mut v =>
+    let set_kind: ui.kit.ButtonKind = if s.screen == .Settings { .Primary } else { .Secondary }
+    v.row("nav", ui.Box { gap: 6.0 }) { mut v =>
         ui.kit.button(mut v, "nav-today", "Today", ui.kit.ButtonStyle { kind: today_kind, size: .Sm }, .Dark, AppMsg.GoScreen(.Today))
         ui.kit.button(mut v, "nav-jobs", "Jobs", ui.kit.ButtonStyle { kind: jobs_kind, size: .Sm }, .Dark, AppMsg.GoScreen(.Jobs))
         ui.kit.button(mut v, "nav-add", "+ Add", ui.kit.ButtonStyle { kind: add_kind, size: .Sm }, .Dark, AppMsg.GoScreen(.Add))
+        ui.kit.button(mut v, "nav-settings", "Settings", ui.kit.ButtonStyle { kind: set_kind, size: .Sm }, .Dark, AppMsg.GoScreen(.Settings))
     }
 }
 
@@ -187,6 +194,7 @@ fn draw_today(s: AppModel, mut v: ui.View<AppMsg>) {
     let heading_st = v.style(ui.Style { color: .Some(ui.Color.srgb(240, 242, 247, 1.0)), font: ui.Font { size_pt: 16.0 } })
     let dim_st = v.style(ui.Style { color: .Some(ui.Color.srgb(170, 178, 192, 1.0)), font: ui.Font { size_pt: 12.5 } })
     let overdue_st = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 130, 130, 1.0)), font: ui.Font { size_pt: 13.0 } })
+    let warn_st = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 200, 110, 1.0)), font: ui.Font { size_pt: 12.5 } })
     let row_st = v.style(ui.Style { pad: ui.Insets.all(10.0), bg: .Some(ui.Color.srgb(38, 42, 50, 1.0)), radius: 8.0 })
 
     let day_end = s.now_s + 86400
@@ -214,6 +222,10 @@ fn draw_today(s: AppModel, mut v: ui.View<AppMsg>) {
     let missing = s.tracker.jobs_missing_action()
     if missing.len() > 0 {
         v.text("missing-h", "Open jobs missing next action: ${missing.len()}", overdue_st)
+    }
+
+    if backup_is_overdue(s.last_backup_at, s.now_s) {
+        v.text("backup-warn", "Backup overdue (>7 days) — open Settings to export.", warn_st)
     }
 
     let summary = s.tracker.weekly_summary(s.now_s - SEVEN_DAYS_SECS, s.now_s + 1)
@@ -313,6 +325,30 @@ fn draw_detail(s: AppModel, mut v: ui.View<AppMsg>) {
     }
 }
 
+fn draw_settings(s: AppModel, mut v: ui.View<AppMsg>) {
+    let heading_st = v.style(ui.Style { color: .Some(ui.Color.srgb(240, 242, 247, 1.0)), font: ui.Font { size_pt: 16.0 } })
+    let dim_st = v.style(ui.Style { color: .Some(ui.Color.srgb(170, 178, 192, 1.0)), font: ui.Font { size_pt: 12.5 } })
+    let warn_st = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 200, 110, 1.0)), font: ui.Font { size_pt: 13.0 } })
+    let ok_st = v.style(ui.Style { color: .Some(ui.Color.srgb(140, 220, 170, 1.0)), font: ui.Font { size_pt: 13.0 } })
+
+    v.text("set-h", "Backup & Restore", heading_st)
+    if s.last_backup_at <= 0 {
+        v.text("set-bk-status", "Last backup: never (export to stay safe)", warn_st)
+    } else if backup_is_overdue(s.last_backup_at, s.now_s) {
+        v.text("set-bk-status", "Backup overdue (>7 days since last export)", warn_st)
+    } else {
+        v.text("set-bk-status", "Backup is up to date (<7 days old)", ok_st)
+    }
+
+    v.text("set-counts", "Data: ${s.tracker.jobs.len()} jobs · ${s.tracker.actions.len()} actions · ${s.tracker.interviews.len()} interviews", dim_st)
+
+    v.row("set-actions", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.button(mut v, "btn-export-json", "Export JSON", ui.kit.ButtonStyle { kind: .Primary, size: .Md }, .Dark, AppMsg.TriggerExport)
+        ui.kit.button(mut v, "btn-import-json", "Import JSON", ui.kit.ButtonStyle { kind: .Secondary, size: .Md }, .Dark, AppMsg.TriggerImport)
+    }
+    v.text("set-hint", "Bad/corrupt files are rejected safely without changing your data.", dim_st)
+}
+
 pub fn draw_app(s: AppModel, mut v: ui.View<AppMsg>) {
     let card = v.style(ui.Style {
         pad: ui.Insets.all(16.0)
@@ -341,6 +377,7 @@ pub fn draw_app(s: AppModel, mut v: ui.View<AppMsg>) {
             .Jobs => draw_jobs(s, mut v)
             .Add => draw_add(s, mut v)
             .Detail => draw_detail(s, mut v)
+            .Settings => draw_settings(s, mut v)
         }
     }
 }
@@ -405,6 +442,15 @@ pub fn on_app(mut s: AppModel, move msg: AppMsg, move cmds: ui.Cmds<AppMsg>) -> 
                 s.dirty_rev += 1u64
                 s.status_msg = "Job deleted"
             }
+        }
+        AppMsg.TriggerExport => {
+            s.last_backup_at = s.now_s
+            s.dirty_rev += 1u64
+            s.export_seq += 1u32
+            s.status_msg = "Backup exported"
+        }
+        AppMsg.TriggerImport => {
+            s.import_seq += 1u32
         }
     }
     cmds

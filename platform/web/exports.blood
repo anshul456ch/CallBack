@@ -46,6 +46,44 @@ pub fn set_now_s(handle: u64, now_s: i64) -> bool {
     false
 }
 
+@export("poll_export_seq")
+pub fn poll_export_seq(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    s.model.export_seq
+}
+
+@export("poll_import_seq")
+pub fn poll_import_seq(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    s.model.import_seq
+}
+
+@export("import_backup_json")
+pub fn import_backup_json(handle: u64, data: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let json = std.text.from_utf8_slice(data) ?? ""
+    let res = try import_backup(mut s.model.tracker, json)
+    match res {
+        .Ok(ts) => {
+            s.model.last_backup_at = ts
+            s.model.dirty_rev += 1u64
+            s.model.status_msg = "Backup restored (${s.model.tracker.jobs.len()} jobs)"
+            s.model.selected_job_id = 0u64
+            s.model.screen = .Today
+            s.cached_json = s.model.to_json()
+            s.last_rev = s.model.dirty_rev
+            true
+        }
+        .Err(_) => {
+            s.model.status_msg = "Invalid backup file (no changes made)"
+            false
+        }
+    }
+}
+
 @export("read_saved_len")
 pub fn read_saved_len(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
