@@ -60,6 +60,55 @@ pub fn poll_import_seq(handle: u64) -> u32 {
     s.model.import_seq
 }
 
+@export("poll_ics_seq")
+pub fn poll_ics_seq(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    s.model.ics_seq
+}
+
+@export("read_ics_len")
+pub fn read_ics_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    s.model.ics_content.len().to_u32()
+}
+
+@export("read_ics")
+pub fn read_ics(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let bytes = std.bytes.of_str(s.model.ics_content)
+    let avail = bytes.len()
+    let cap = out.len()
+    let n = if avail < cap { avail } else { cap }
+    for i in 0u64..n {
+        out[i] = bytes[i]
+    }
+    n.to_u32()
+}
+
+@export("read_ics_name_len")
+pub fn read_ics_name_len(handle: u64) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    s.model.ics_filename.len().to_u32()
+}
+
+@export("read_ics_name")
+pub fn read_ics_name(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    let bytes = std.bytes.of_str(s.model.ics_filename)
+    let avail = bytes.len()
+    let cap = out.len()
+    let n = if avail < cap { avail } else { cap }
+    for i in 0u64..n {
+        out[i] = bytes[i]
+    }
+    n.to_u32()
+}
+
 @export("import_backup_json")
 pub fn import_backup_json(handle: u64, data: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }

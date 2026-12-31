@@ -41,6 +41,8 @@ pub enum AppMsg {
     SetIvMode(InterviewMode)
     ScheduleInterview(u64)
     RecordOutcome(u64, InterviewResult)
+    ExportActionIcs(u64)
+    ExportInterviewIcs(u64)
 }
 
 pub struct AppModel {
@@ -57,6 +59,9 @@ pub struct AppModel {
     dirty_rev: u64 = 0u64
     export_seq: u32 = 0u32
     import_seq: u32 = 0u32
+    ics_seq: u32 = 0u32
+    ics_content: str = ""
+    ics_filename: str = ""
 
     iv_offset_s: i64 = 3600
     iv_mode: InterviewMode = .Video
@@ -226,6 +231,7 @@ fn draw_today(s: AppModel, mut v: ui.View<AppMsg>) {
                 v.text("t-lbl-${item.action_id}", line, st)
                 ui.kit.button(mut v, "t-done-${item.action_id}", "Done", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.CompleteAction(item.action_id))
                 ui.kit.button(mut v, "t-snooze-${item.action_id}", "+1h", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SnoozeAction(item.action_id))
+                ui.kit.button(mut v, "t-ics-${item.action_id}", ".ics", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.ExportActionIcs(item.action_id))
             }
         }
     }
@@ -361,6 +367,7 @@ fn draw_detail(s: AppModel, mut v: ui.View<AppMsg>) {
                     ui.kit.button(mut v, "iv-rej-${iv.id}", "Rejected", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.RecordOutcome(iv.id, .Rejected))
                     ui.kit.button(mut v, "iv-miss-${iv.id}", "Missed", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, .Dark, AppMsg.RecordOutcome(iv.id, .Missed))
                 }
+                ui.kit.button(mut v, "iv-ics-${iv.id}", ".ics", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.ExportInterviewIcs(iv.id))
             }
         }
     }
@@ -549,6 +556,32 @@ pub fn on_app(mut s: AppModel, move msg: AppMsg, move cmds: ui.Cmds<AppMsg>) -> 
                     "Marked Missed (follow-up created)"
                 } else {
                     "Outcome saved: ${res}"
+                }
+            }
+        }
+        AppMsg.ExportActionIcs(aid) => {
+            for i in 0u64..s.tracker.actions.len() {
+                if s.tracker.actions[i].id == aid {
+                    let act = s.tracker.actions[i]
+                    let cname = find_job_company(s.tracker, act.job_id)
+                    s.ics_content = export_action_ics(act, cname)
+                    s.ics_filename = "callback-action-${aid}.ics"
+                    s.ics_seq += 1u32
+                    s.status_msg = "Calendar .ics exported"
+                    break
+                }
+            }
+        }
+        AppMsg.ExportInterviewIcs(iid) => {
+            for i in 0u64..s.tracker.interviews.len() {
+                if s.tracker.interviews[i].id == iid {
+                    let iv = s.tracker.interviews[i]
+                    let cname = find_job_company(s.tracker, iv.job_id)
+                    s.ics_content = export_interview_ics(iv, cname)
+                    s.ics_filename = "callback-interview-${iid}.ics"
+                    s.ics_seq += 1u32
+                    s.status_msg = "Calendar .ics exported"
+                    break
                 }
             }
         }

@@ -38,8 +38,22 @@ WebAssembly.instantiate = async function (source, imports) {
   let lastNowS = 0
   let lastExportSeq = 0
   let lastImportSeq = 0
+  let lastIcsSeq = 0
   let activeHandle = 0n
   let fileInput = null
+
+  function readWasmString(lenFn, readFn, handle) {
+    if (typeof lenFn !== 'function' || typeof readFn !== 'function') return ''
+    const n = lenFn(handle) >>> 0
+    if (n === 0) return ''
+    const ptr = raw.blood_alloc(n, 1) >>> 0
+    try {
+      const wrote = readFn(handle, ptr, n) >>> 0
+      return decoder.decode(new Uint8Array(raw.memory.buffer, ptr, wrote))
+    } finally {
+      raw.blood_free(ptr, n, 1)
+    }
+  }
 
   function syncNow(handle) {
     if (!handle || typeof raw.set_now_s !== 'function') return
@@ -51,15 +65,7 @@ WebAssembly.instantiate = async function (source, imports) {
   }
 
   function readSavedText(handle) {
-    const n = raw.read_saved_len(handle) >>> 0
-    if (n === 0) return ''
-    const ptr = raw.blood_alloc(n, 1) >>> 0
-    try {
-      const wrote = raw.read_saved(handle, ptr, n) >>> 0
-      return decoder.decode(new Uint8Array(raw.memory.buffer, ptr, wrote))
-    } finally {
-      raw.blood_free(ptr, n, 1)
-    }
+    return readWasmString(raw.read_saved_len, raw.read_saved, handle)
   }
 
   function syncOut(handle) {
@@ -133,6 +139,18 @@ WebAssembly.instantiate = async function (source, imports) {
         ensureFileInput().click()
       }
     }
+    if (typeof raw.poll_ics_seq === 'function') {
+      const seq = raw.poll_ics_seq(handle) >>> 0
+      if (seq !== lastIcsSeq) {
+        lastIcsSeq = seq
+        const content = readWasmString(raw.read_ics_len, raw.read_ics, handle)
+        const name = readWasmString(raw.read_ics_name_len, raw.read_ics_name, handle) || 'callback-event.ics'
+        if (content.length > 0) {
+          downloadFile(name, content, 'text/calendar;charset=utf-8')
+          setStatus(`Exported ${name}`)
+        }
+      }
+    }
   }
 
   const wrappedExports = Object.create(null)
@@ -145,6 +163,7 @@ WebAssembly.instantiate = async function (source, imports) {
     lastNowS = 0
     lastExportSeq = 0
     lastImportSeq = 0
+    lastIcsSeq = 0
     syncNow(handle)
     let stored = ''
     try {
