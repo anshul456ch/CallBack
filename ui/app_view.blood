@@ -49,6 +49,9 @@ pub enum AppMsg {
     SetAddSource(Source)
     EditSalary(ui.FieldChange)
     EditLocation(ui.FieldChange)
+    SetTodayPage(u64)
+    SetJobsPage(u64)
+    SetTimelinePage(u64)
 }
 
 pub struct AppModel {
@@ -68,6 +71,9 @@ pub struct AppModel {
     ics_seq: u32 = 0u32
     ics_content: str = ""
     ics_filename: str = ""
+    today_page: u64 = 0u64
+    jobs_page: u64 = 0u64
+    tl_page: u64 = 0u64
 
     iv_offset_s: i64 = 3600
     iv_mode: InterviewMode = .Video
@@ -263,8 +269,11 @@ fn draw_today(s: AppModel, mut v: ui.View<AppMsg>) {
     if items.len() == 0 {
         v.text("today-empty", "All caught up. Tap + Add to log a call.", dim_st)
     } else {
-        let count = if items.len() > 6u64 { 6u64 } else { items.len() }
-        for i in 0u64..count {
+        let page_size = 6u64
+        let total = items.len()
+        let start = if s.today_page * page_size >= total { 0u64 } else { s.today_page * page_size }
+        let end = if start + page_size < total { start + page_size } else { total }
+        for i in start..end {
             let item = items[i]
             let cname = find_job_company(s.tracker, item.job_id)
             let tag = if item.overdue { "[OVERDUE] " } else { "" }
@@ -275,6 +284,19 @@ fn draw_today(s: AppModel, mut v: ui.View<AppMsg>) {
                 ui.kit.button(mut v, "t-done-${item.action_id}", "Done", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.CompleteAction(item.action_id))
                 ui.kit.button(mut v, "t-snooze-${item.action_id}", "+1h", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SnoozeAction(item.action_id))
                 ui.kit.button(mut v, "t-ics-${item.action_id}", ".ics", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.ExportActionIcs(item.action_id))
+            }
+        }
+        if total > page_size {
+            let prev_p = if start >= page_size { (start / page_size) - 1u64 } else { 0u64 }
+            let next_p = if end < total { (start / page_size) + 1u64 } else { start / page_size }
+            v.row("t-pager", ui.Box { gap: 8.0 }) { mut v =>
+                if start > 0u64 {
+                    ui.kit.button(mut v, "t-prev", "Prev", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetTodayPage(prev_p))
+                }
+                v.text("t-pg", "${start + 1u64}-${end} of ${total}", dim_st)
+                if end < total {
+                    ui.kit.button(mut v, "t-next", "Next", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetTodayPage(next_p))
+                }
             }
         }
     }
@@ -325,12 +347,28 @@ fn draw_jobs(s: AppModel, mut v: ui.View<AppMsg>) {
     if matched_ids.len() == 0 {
         v.text("jobs-empty", "No matching jobs.", dim_st)
     } else {
-        let count = if matched_ids.len() > 6u64 { 6u64 } else { matched_ids.len() }
-        for i in 0u64..count {
+        let page_size = 6u64
+        let total = matched_ids.len()
+        let start = if s.jobs_page * page_size >= total { 0u64 } else { s.jobs_page * page_size }
+        let end = if start + page_size < total { start + page_size } else { total }
+        for i in start..end {
             let jid = matched_ids[i]
             let cname = find_job_company(s.tracker, jid)
             v.row("j-row-${jid}", ui.Box { gap: 8.0, style: row_st }) { mut v =>
                 ui.kit.button(mut v, "j-open-${jid}", cname, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.OpenJob(jid))
+            }
+        }
+        if total > page_size {
+            let prev_p = if start >= page_size { (start / page_size) - 1u64 } else { 0u64 }
+            let next_p = if end < total { (start / page_size) + 1u64 } else { start / page_size }
+            v.row("j-pager", ui.Box { gap: 8.0 }) { mut v =>
+                if start > 0u64 {
+                    ui.kit.button(mut v, "j-prev", "Prev", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetJobsPage(prev_p))
+                }
+                v.text("j-pg", "${start + 1u64}-${end} of ${total}", dim_st)
+                if end < total {
+                    ui.kit.button(mut v, "j-next", "Next", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetJobsPage(next_p))
+                }
             }
         }
     }
@@ -449,7 +487,7 @@ fn draw_detail(s: AppModel, mut v: ui.View<AppMsg>) {
         let iv = s.tracker.interviews[i]
         if iv.job_id == jid {
             v.row("iv-row-${iv.id}", ui.Box { gap: 6.0 }) { mut v =>
-                v.text("iv-lbl-${iv.id}", "${iv.round} (${iv.mode}) · ${iv.result}", dim_st)
+                v.text("iv-lbl-${iv.id}", "${iv.round} (${mode_label(iv.mode)}) · ${result_label(iv.result)}", dim_st)
                 if iv.result == .Pending {
                     ui.kit.button(mut v, "iv-pass-${iv.id}", "Passed", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.RecordOutcome(iv.id, .Passed))
                     ui.kit.button(mut v, "iv-rej-${iv.id}", "Rejected", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.RecordOutcome(iv.id, .Rejected))
@@ -464,10 +502,26 @@ fn draw_detail(s: AppModel, mut v: ui.View<AppMsg>) {
     ui.kit.button(mut v, "btn-add-email", "Add to Timeline", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.AddEmailToJob(jid))
 
     let tl = s.tracker.timeline_for_job(jid)
-    v.text("tl-h", "Timeline (${tl.len()})", dim_st)
-    let count = if tl.len() > 4u64 { 4u64 } else { tl.len() }
-    for i in 0u64..count {
+    let tl_total = tl.len()
+    let tl_ps = 4u64
+    let tl_start = if s.tl_page * tl_ps >= tl_total { 0u64 } else { s.tl_page * tl_ps }
+    let tl_end = if tl_start + tl_ps < tl_total { tl_start + tl_ps } else { tl_total }
+    v.text("tl-h", "Timeline (${tl_total})", dim_st)
+    for i in tl_start..tl_end {
         v.text("tl-item-${tl[i].id}", "${event_label(tl[i].kind)}: ${tl[i].text}", dim_st)
+    }
+    if tl_total > tl_ps {
+        let prev_p = if tl_start >= tl_ps { (tl_start / tl_ps) - 1u64 } else { 0u64 }
+        let next_p = if tl_end < tl_total { (tl_start / tl_ps) + 1u64 } else { tl_start / tl_ps }
+        v.row("tl-pager", ui.Box { gap: 8.0 }) { mut v =>
+            if tl_start > 0u64 {
+                ui.kit.button(mut v, "tl-prev", "Prev", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetTimelinePage(prev_p))
+            }
+            v.text("tl-pg", "${tl_start + 1u64}-${tl_end} of ${tl_total}", dim_st)
+            if tl_end < tl_total {
+                ui.kit.button(mut v, "tl-next", "Next", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetTimelinePage(next_p))
+            }
+        }
     }
 
     if s.confirm_delete {
@@ -643,7 +697,7 @@ pub fn on_app(mut s: AppModel, move msg: AppMsg, move cmds: ui.Cmds<AppMsg>) -> 
                 s.status_msg = if res == .Missed {
                     "Marked Missed (follow-up created)"
                 } else {
-                    "Outcome saved: ${res}"
+                    "Outcome saved: ${result_label(res)}"
                 }
             }
         }
@@ -683,6 +737,9 @@ pub fn on_app(mut s: AppModel, move msg: AppMsg, move cmds: ui.Cmds<AppMsg>) -> 
         AppMsg.SetAddSource(src) => { s.add_source = src }
         AppMsg.EditSalary(c) => { let _ = s.f_salary.apply_change(c) }
         AppMsg.EditLocation(c) => { let _ = s.f_location.apply_change(c) }
+        AppMsg.SetTodayPage(p) => { s.today_page = p }
+        AppMsg.SetJobsPage(p) => { s.jobs_page = p }
+        AppMsg.SetTimelinePage(p) => { s.tl_page = p }
     }
     cmds
 }
