@@ -1,0 +1,54 @@
+namespace callback
+
+pub const CURRENT_SCHEMA_VERSION: u32 = 1u32
+pub const SEVEN_DAYS_SECS: i64 = 604800
+
+@derive(Eq, Show, Copy)
+pub enum StoreError {
+    BadFormat
+    UnsupportedVersion
+}
+
+@derive(Eq, std.Json)
+pub struct Snapshot {
+    schema_version: u32
+    last_backup_at: i64
+    tracker: Tracker
+}
+
+pub struct MemStoreSlot {
+    raw: str = ""
+}
+
+pub fn MemStoreSlot.empty() -> MemStoreSlot {
+    MemStoreSlot { raw: "" }
+}
+
+pub fn encode_snapshot(t: Tracker, last_backup_at: i64) -> str {
+    let snap = Snapshot {
+        schema_version: CURRENT_SCHEMA_VERSION
+        last_backup_at
+        tracker: t.clone()
+    }
+    std.json.encode<Snapshot>(snap)
+}
+
+pub fn decode_snapshot(json: str) -> Snapshot fails { StoreError } {
+    let snap = try { std.json.decode<Snapshot>(json)? } catch { _ => fail .BadFormat }
+    if snap.schema_version == 0u32 || snap.schema_version > CURRENT_SCHEMA_VERSION {
+        fail .UnsupportedVersion
+    }
+    snap
+}
+
+pub fn save_to_mem(mut slot: MemStoreSlot, t: Tracker, last_backup_at: i64) {
+    slot.raw = encode_snapshot(t, last_backup_at)
+}
+
+pub fn load_from_mem(slot: MemStoreSlot) -> Snapshot fails { StoreError } {
+    decode_snapshot(slot.raw)?
+}
+
+pub fn backup_is_overdue(last_backup_at: i64, now_s: i64) -> bool {
+    last_backup_at <= 0 || (now_s - last_backup_at) > SEVEN_DAYS_SECS
+}

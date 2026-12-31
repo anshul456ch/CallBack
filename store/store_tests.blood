@@ -1,0 +1,85 @@
+namespace callback
+
+fn sample_tracker() -> Tracker {
+    let t = Tracker.new()
+    let id1 = t.quick_add(QuickAddInput {
+        company: "Acme Corp"
+        hr_name: "Priya"
+        phone: "+91 98765-43210"
+        role: "Backend Engineer"
+        source: .Naukri
+        salary: "20 LPA"
+        location: "Bengaluru"
+        notes: "Initial screen went well"
+    }, 1798700000) ?? 0u64
+    let _ = t.log_missed_call(QuickAddInput {
+        company: "Beacon"
+        phone: "091234 56789"
+    }, 1798703600, .None) ?? 0u64
+    let _ = t.set_status(id1, .Interview)
+    t
+}
+
+// US-15: Persistence round trip
+test "snapshot JSON round trip preserves all data identically" {
+    let original = sample_tracker()
+    let json = encode_snapshot(original, 1798710000)
+    let loaded = decode_snapshot(json)?
+    assert loaded.schema_version == CURRENT_SCHEMA_VERSION
+    assert loaded.last_backup_at == 1798710000
+    assert loaded.tracker == original
+}
+
+test "in-memory store save and reload survives simulated restart" {
+    let slot = MemStoreSlot.empty()
+    let original = sample_tracker()
+    save_to_mem(mut slot, original, 1798710000)
+    let restored = load_from_mem(slot)?
+    assert restored.tracker == original
+    assert restored.last_backup_at == 1798710000
+}
+
+// US-16: Backup export and atomic import
+test "export and import backup restores exact tracker state" {
+    let original = sample_tracker()
+    let backup_json = export_backup(original, 1798720000)
+
+    let target = Tracker.new()
+    let restored_ts = import_backup(mut target, backup_json)?
+    assert restored_ts == 1798720000
+    assert target == original
+}
+
+test "corrupt backup JSON is rejected and leaves existing data unchanged" {
+    let existing = sample_tracker()
+    let before = encode_snapshot(existing, 1000)
+    let res = try import_backup(mut existing, "{not valid json!!!")
+    assert res.is_err()
+    assert encode_snapshot(existing, 1000) == before
+}
+
+test "future unsupported schema version is rejected and leaves data unchanged" {
+    let existing = sample_tracker()
+    let before = encode_snapshot(existing, 1000)
+    let future = "{\"schema_version\":99,\"last_backup_at\":1000,\"tracker\":{\"next_job_id\":1,\"next_contact_id\":1,\"next_event_id\":1,\"next_action_id\":1,\"jobs\":[],\"contacts\":[],\"events\":[],\"actions\":[]}}"
+    let res = try import_backup(mut existing, future)
+    assert res.is_err()
+    assert encode_snapshot(existing, 1000) == before
+}
+
+test "zero schema version is rejected and leaves data unchanged" {
+    let existing = sample_tracker()
+    let before = encode_snapshot(existing, 1000)
+    let zero = "{\"schema_version\":0,\"last_backup_at\":1000,\"tracker\":{\"next_job_id\":1,\"next_contact_id\":1,\"next_event_id\":1,\"next_action_id\":1,\"jobs\":[],\"contacts\":[],\"events\":[],\"actions\":[]}}"
+    let res = try import_backup(mut existing, zero)
+    assert res.is_err()
+    assert encode_snapshot(existing, 1000) == before
+}
+
+test "backup reminder triggers after 7 days" {
+    let last = 1798000000
+    assert backup_is_overdue(0, last)
+    assert !backup_is_overdue(last, last)
+    assert !backup_is_overdue(last, last + SEVEN_DAYS_SECS)
+    assert backup_is_overdue(last, last + SEVEN_DAYS_SECS + 1)
+}

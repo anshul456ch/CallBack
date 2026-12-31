@@ -1,0 +1,15 @@
+namespace callback
+
+/// US-16: Export a versioned JSON backup stamped with `now_s` (UTC epoch seconds).
+pub fn export_backup(t: Tracker, now_s: i64) -> str {
+    encode_snapshot(t, now_s)
+}
+
+/// US-16: Validate and import a JSON backup atomically.
+/// If the file is corrupt or has an unsupported schema version, `current` is untouched.
+pub fn import_backup(mut current: Tracker, json: str) -> i64 fails { StoreError } {
+    let snap = decode_snapshot(json)?
+    let ts = snap.last_backup_at
+    current = snap.tracker
+    ts
+}
