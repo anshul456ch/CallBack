@@ -1,6 +1,6 @@
 namespace callback
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1u32
+pub const CURRENT_SCHEMA_VERSION: u32 = 2u32
 pub const SEVEN_DAYS_SECS: i64 = 604800
 
 @derive(Eq, Show, Copy)
@@ -33,10 +33,18 @@ pub fn encode_snapshot(t: Tracker, last_backup_at: i64) -> str {
     std.json.encode<Snapshot>(snap)
 }
 
+/// Decodes v1 or v2 snapshots and migrates v1 -> v2 atomically with zero data loss.
+/// Rejects schema_version 0 and any version > CURRENT_SCHEMA_VERSION.
 pub fn decode_snapshot(json: str) -> Snapshot fails { StoreError } {
     let snap = try { std.json.decode<Snapshot>(json)? } catch { _ => fail .BadFormat }
     if snap.schema_version == 0u32 || snap.schema_version > CURRENT_SCHEMA_VERSION {
         fail .UnsupportedVersion
+    }
+    if snap.schema_version < CURRENT_SCHEMA_VERSION {
+        snap.schema_version = CURRENT_SCHEMA_VERSION
+        if snap.tracker.next_interview_id == 0u64 {
+            snap.tracker.next_interview_id = 1u64
+        }
     }
     snap
 }

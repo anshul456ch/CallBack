@@ -83,3 +83,16 @@ test "backup reminder triggers after 7 days" {
     assert !backup_is_overdue(last, last + SEVEN_DAYS_SECS)
     assert backup_is_overdue(last, last + SEVEN_DAYS_SECS + 1)
 }
+
+test "migrates legacy M2/M3 v1 backup missing interviews to v2 without data loss" {
+    let legacy_v1 = "{\"schema_version\":1,\"last_backup_at\":1798710000,\"tracker\":{\"next_job_id\":2,\"next_contact_id\":2,\"next_event_id\":1,\"next_action_id\":2,\"jobs\":[{\"id\":1,\"company\":\"Acme\",\"role\":\"Dev\",\"source\":\"Naukri\",\"salary\":\"20 LPA\",\"location\":\"BLR\",\"status\":\"Called\",\"created_at\":1798700000}],\"contacts\":[{\"id\":1,\"job_id\":1,\"name\":\"Priya\",\"phone\":\"9876543210\",\"email\":\"\"}],\"events\":[],\"actions\":[{\"id\":1,\"job_id\":1,\"kind\":\"CallBack\",\"due_at\":1798703600,\"done\":false}]}}"
+    let loaded = decode_snapshot(legacy_v1)?
+    assert loaded.schema_version == 2u32
+    assert loaded.last_backup_at == 1798710000
+    assert loaded.tracker.jobs.len() == 1
+    assert loaded.tracker.jobs[0].company == "Acme"
+    assert loaded.tracker.contacts.len() == 1
+    assert loaded.tracker.actions.len() == 1
+    assert loaded.tracker.interviews.len() == 0
+    assert loaded.tracker.next_interview_id == 1u64
+}
