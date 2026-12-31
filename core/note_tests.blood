@@ -1,0 +1,40 @@
+namespace callback
+
+test "loads empty string when nothing saved" {
+    let store = MemNoteStore.new()
+    let got = store.load_note()
+    assert got == ""
+}
+
+test "saves and reloads note text" {
+    let store = MemNoteStore.new()
+    save_note_with(mut store, "Call back Priya at 5pm")
+    assert load_note_with(store) == "Call back Priya at 5pm"
+}
+
+test "overwrites previously saved note" {
+    let store = MemNoteStore.new()
+    save_note_with(mut store, "First draft")
+    save_note_with(mut store, "Updated note")
+    assert load_note_with(store) == "Updated note"
+}
+
+test "note survives simulated restart from same backing store" {
+    let store = MemNoteStore.new()
+    save_note_with(mut store, "Persistent note 123")
+    let reopened = SpikeState.load(store)
+    assert reopened.draft == "Persistent note 123"
+    assert reopened.saved == "Persistent note 123"
+}
+
+test "draft edit does not overwrite saved note until save" {
+    let store = MemNoteStore.new()
+    save_note_with(mut store, "Original")
+    let state = SpikeState.load(store)
+    state.set_draft("Unsaved edit")
+    assert state.saved == "Original"
+    assert load_note_with(store) == "Original"
+    state.save(mut store)
+    assert state.saved == "Unsaved edit"
+    assert load_note_with(store) == "Unsaved edit"
+}

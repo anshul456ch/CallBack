@@ -1,0 +1,44 @@
+namespace callback
+
+pub struct MemNoteStore {
+    value: str = "",
+}
+
+pub fn MemNoteStore.new() -> MemNoteStore {
+    MemNoteStore { value: "" }
+}
+
+pub fn MemNoteStore.load_note(store: MemNoteStore) -> str {
+    store.value.clone()
+}
+
+pub fn MemNoteStore.save_note(mut store: MemNoteStore, text: str) {
+    store.value = text.clone()
+}
+
+pub fn load_note_with(store: MemNoteStore) -> str {
+    store.load_note()
+}
+
+pub fn save_note_with(mut store: MemNoteStore, text: str) {
+    store.save_note(text)
+}
+
+pub struct SpikeState {
+    draft: str = "",
+    saved: str = "",
+}
+
+pub fn SpikeState.load(store: MemNoteStore) -> SpikeState {
+    let s = store.load_note()
+    SpikeState { draft: s.clone(), saved: s }
+}
+
+pub fn SpikeState.set_draft(mut state: SpikeState, text: str) {
+    state.draft = text.clone()
+}
+
+pub fn SpikeState.save(mut state: SpikeState, mut store: MemNoteStore) {
+    store.save_note(state.draft)
+    state.saved = state.draft.clone()
+}
