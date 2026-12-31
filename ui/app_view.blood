@@ -43,6 +43,9 @@ pub enum AppMsg {
     RecordOutcome(u64, InterviewResult)
     ExportActionIcs(u64)
     ExportInterviewIcs(u64)
+    SetActionType(ActionType)
+    SetActionOffset(i64)
+    AddManualAction(u64)
 }
 
 pub struct AppModel {
@@ -65,6 +68,8 @@ pub struct AppModel {
 
     iv_offset_s: i64 = 3600
     iv_mode: InterviewMode = .Video
+    act_kind: ActionType = .CallBack
+    act_offset_s: i64 = 3600
 
     f_company: ui.TextField = ui.TextField {}
     f_phone: ui.TextField = ui.TextField {}
@@ -332,6 +337,28 @@ fn draw_detail(s: AppModel, mut v: ui.View<AppMsg>) {
         ui.kit.button(mut v, "st-cls", "Closed", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetJobStatus(jid, .Closed))
     }
 
+    // US-07: Manual Next Action
+    v.text("act-h", "Next Action", heading_st)
+    v.row("act-types", ui.Box { gap: 4.0 }) { mut v =>
+        let ka1: ui.kit.ButtonKind = if s.act_kind == .CallBack { .Primary } else { .Secondary }
+        let ka2: ui.kit.ButtonKind = if s.act_kind == .SendResume { .Primary } else { .Secondary }
+        let ka3: ui.kit.ButtonKind = if s.act_kind == .ReplyEmail { .Primary } else { .Secondary }
+        let ka4: ui.kit.ButtonKind = if s.act_kind == .FollowUp { .Primary } else { .Secondary }
+        ui.kit.button(mut v, "at-cb", "Call", ui.kit.ButtonStyle { kind: ka1, size: .Sm }, .Dark, AppMsg.SetActionType(.CallBack))
+        ui.kit.button(mut v, "at-sr", "Resume", ui.kit.ButtonStyle { kind: ka2, size: .Sm }, .Dark, AppMsg.SetActionType(.SendResume))
+        ui.kit.button(mut v, "at-re", "Email", ui.kit.ButtonStyle { kind: ka3, size: .Sm }, .Dark, AppMsg.SetActionType(.ReplyEmail))
+        ui.kit.button(mut v, "at-fu", "FollowUp", ui.kit.ButtonStyle { kind: ka4, size: .Sm }, .Dark, AppMsg.SetActionType(.FollowUp))
+    }
+    v.row("act-when", ui.Box { gap: 6.0 }) { mut v =>
+        let ko1: ui.kit.ButtonKind = if s.act_offset_s == 3600 { .Primary } else { .Secondary }
+        let ko2: ui.kit.ButtonKind = if s.act_offset_s == 86400 { .Primary } else { .Secondary }
+        let ko3: ui.kit.ButtonKind = if s.act_offset_s == 259200 { .Primary } else { .Secondary }
+        ui.kit.button(mut v, "ao-1h", "+1h", ui.kit.ButtonStyle { kind: ko1, size: .Sm }, .Dark, AppMsg.SetActionOffset(3600))
+        ui.kit.button(mut v, "ao-1d", "+1d", ui.kit.ButtonStyle { kind: ko2, size: .Sm }, .Dark, AppMsg.SetActionOffset(86400))
+        ui.kit.button(mut v, "ao-3d", "+3d", ui.kit.ButtonStyle { kind: ko3, size: .Sm }, .Dark, AppMsg.SetActionOffset(259200))
+        ui.kit.button(mut v, "btn-add-act", "Add Action", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.AddManualAction(jid))
+    }
+
     // US-11 / US-12: Interviews
     v.text("iv-h", "Interviews", heading_st)
     ui.kit.field(mut v, "iv-round", "Round (e.g. R1)", s.f_iv_round, .Dark, |move c| AppMsg.EditIvRound(move c))
@@ -584,6 +611,13 @@ pub fn on_app(mut s: AppModel, move msg: AppMsg, move cmds: ui.Cmds<AppMsg>) -> 
                     break
                 }
             }
+        }
+        AppMsg.SetActionType(k) => { s.act_kind = k }
+        AppMsg.SetActionOffset(off) => { s.act_offset_s = off }
+        AppMsg.AddManualAction(jid) => {
+            let _ = s.tracker.add_action(jid, s.act_kind, s.now_s + s.act_offset_s)
+            s.dirty_rev += 1u64
+            s.status_msg = "Action added: ${action_label(s.act_kind)}"
         }
     }
     cmds
