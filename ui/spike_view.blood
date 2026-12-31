@@ -1,0 +1,67 @@
+/// Shared M0 spike UI built with Blood's `pkg/ui` and `ui.kit`.
+/// Reused by both `ui.web` (browser) and `ui.android` (Android).
+namespace callback
+
+pub enum SpikeMsg {
+    Edit(ui.FieldChange)
+    Save
+}
+
+pub struct SpikeModel {
+    note: ui.TextField = ui.TextField {}
+    saved: str = ""
+}
+
+pub fn SpikeModel.with_saved(text: str) -> SpikeModel {
+    let field = ui.TextField {}
+    field.set(text)
+    SpikeModel { note: field, saved: text.clone() }
+}
+
+pub fn draw_spike(s: SpikeModel, mut v: ui.View<SpikeMsg>) {
+    let card = v.style(ui.Style {
+        pad: ui.Insets.all(20.0)
+        bg: .Some(ui.Color.srgb(28, 31, 36, 1.0))
+        radius: 12.0
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(240, 242, 247, 1.0))
+        font: ui.Font { size_pt: 20.0 }
+    })
+    let label_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(194, 201, 214, 1.0))
+        font: ui.Font { size_pt: 13.0 }
+    })
+    let saved_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(153, 219, 179, 1.0))
+        font: ui.Font { size_pt: 14.0 }
+    })
+    let btn = ui.kit.ButtonStyle {
+        kind: .Primary
+        size: .Md
+    }
+    let display_saved = if s.saved.is_empty() {
+        "Saved: (nothing yet)"
+    } else {
+        "Saved: ${s.saved}"
+    }
+    v.col("root", ui.Box { gap: 12.0, style: card }) { mut v =>
+        v.text("title", "CallBack M0 Spike", title_st)
+        v.text("hint", "Type a note, tap Save, then reopen to verify persistence.", label_st)
+        ui.kit.field(mut v, "note-input", "Note", s.note, .Dark, |move c| SpikeMsg.Edit(move c))
+        ui.kit.button(mut v, "save-btn", "Save", btn, .Dark, SpikeMsg.Save)
+        v.text("saved-text", display_saved, saved_st)
+    }
+}
+
+pub fn on_spike(mut s: SpikeModel, move msg: SpikeMsg, move cmds: ui.Cmds<SpikeMsg>) -> ui.Cmds<SpikeMsg> {
+    match move msg {
+        SpikeMsg.Edit(change) => {
+            let _ = s.note.apply_change(change)
+        }
+        SpikeMsg.Save => {
+            s.saved = s.note.value.clone()
+        }
+    }
+    cmds
+}
