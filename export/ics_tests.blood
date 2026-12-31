@@ -42,3 +42,20 @@ test "export action .ics includes 1 day and 1 hour alerts" {
     assert ics.contains("TRIGGER:-P1D")
     assert ics.contains("TRIGGER:-PT1H")
 }
+
+test "export .ics escapes commas semicolons backslashes and newlines" {
+    let iv = Interview {
+        id: 8u64
+        job_id: 1u64
+        round: "R1; System, Design\\Live\nPanel"
+        starts_at: 1798711200
+        duration_mins: 60u32
+        mode: .Onsite
+        link: "Floor 3, Tower A; BLR"
+        contact: "Priya"
+        result: .Pending
+    }
+    let ics = export_interview_ics(iv, "Acme, Inc.")
+    assert ics.contains("SUMMARY:Acme\\, Inc. - R1\\; System\\, Design\\\\Live\\nPanel")
+    assert ics.contains("LOCATION:Floor 3\\, Tower A\\; BLR")
+}

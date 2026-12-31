@@ -50,6 +50,32 @@ fn action_title(kind: ActionType) -> str {
     }
 }
 
+fn escape_ics_text(raw: str) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        if b == 92u8 {
+            out.push_byte(92u8)
+            out.push_byte(92u8)
+        } else if b == 44u8 {
+            out.push_byte(92u8)
+            out.push_byte(44u8)
+        } else if b == 59u8 {
+            out.push_byte(92u8)
+            out.push_byte(59u8)
+        } else if b == 10u8 {
+            out.push_byte(92u8)
+            out.push_byte(110u8)
+        } else if b == 13u8 {
+            // strip CR; LF emits \n
+        } else {
+            out.push_byte(b)
+        }
+    }
+    out.to_str() ?? ""
+}
+
 fn build_vevent(
     uid: str,
     summary: str,
@@ -59,6 +85,8 @@ fn build_vevent(
 ) -> str {
     let dt_start = format_ics_utc(start_s)
     let dt_end = format_ics_utc(end_s)
+    let esc_sum = escape_ics_text(summary)
+    let esc_loc = escape_ics_text(location)
     let out = "BEGIN:VCALENDAR\r\n"
     out.push("VERSION:2.0\r\n")
     out.push("PRODID:-//CallBack//Job Tracker//EN\r\n")
@@ -66,18 +94,18 @@ fn build_vevent(
     out.push("UID:${uid}\r\n")
     out.push("DTSTART:${dt_start}\r\n")
     out.push("DTEND:${dt_end}\r\n")
-    out.push("SUMMARY:${summary}\r\n")
-    if !location.is_empty() {
-        out.push("LOCATION:${location}\r\n")
+    out.push("SUMMARY:${esc_sum}\r\n")
+    if !esc_loc.is_empty() {
+        out.push("LOCATION:${esc_loc}\r\n")
     }
     out.push("BEGIN:VALARM\r\n")
     out.push("ACTION:DISPLAY\r\n")
-    out.push("DESCRIPTION:${summary}\r\n")
+    out.push("DESCRIPTION:${esc_sum}\r\n")
     out.push("TRIGGER:-P1D\r\n")
     out.push("END:VALARM\r\n")
     out.push("BEGIN:VALARM\r\n")
     out.push("ACTION:DISPLAY\r\n")
-    out.push("DESCRIPTION:${summary}\r\n")
+    out.push("DESCRIPTION:${esc_sum}\r\n")
     out.push("TRIGGER:-PT1H\r\n")
     out.push("END:VALARM\r\n")
     out.push("END:VEVENT\r\n")

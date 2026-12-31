@@ -140,6 +140,22 @@ test "detects duplicates by normalized phone or company and role" {
     assert no_dup_diff_role.len() == 0
 }
 
+test "find_duplicates returns one entry per job even if phone and company+role both match" {
+    let t = Tracker.new()
+    let id1 = t.quick_add(QuickAddInput {
+        company: "Acme Corp"
+        role: "Senior Dev"
+        phone: "+91 98765-43210"
+    }, 1000)?
+
+    let dups = t.find_duplicates(QuickAddInput {
+        company: "acme corp"
+        role: "senior dev"
+        phone: "098765 43210"
+    })
+    assert dups.len() == 1 && dups[0].job_id == id1
+}
+
 // US-07: Next action flagging for open jobs
 test "flags open jobs without a pending action and ignores closed jobs" {
     let t = Tracker.new()

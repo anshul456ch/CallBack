@@ -135,7 +135,15 @@ pub fn Tracker.find_duplicates(t: Tracker, input: QuickAddInput) -> Vec<Duplicat
     if !comp_in.is_empty() && !role_in.is_empty() {
         for i in 0u64..t.jobs.len() {
             if lower_trim(t.jobs[i].company) == comp_in && lower_trim(t.jobs[i].role) == role_in {
-                out.push(DuplicateMatch { job_id: t.jobs[i].id, reason: .SameCompanyRole })
+                let seen = false
+                for k in 0u64..out.len() {
+                    if out[k].job_id == t.jobs[i].id {
+                        seen = true
+                    }
+                }
+                if !seen {
+                    out.push(DuplicateMatch { job_id: t.jobs[i].id, reason: .SameCompanyRole })
+                }
             }
         }
     }
