@@ -1,7 +1,7 @@
 // Thin localStorage persistence bridge for Blood ui.web M0 spike.
 // Copies Wasm exports onto a plain object so Blood's own ui.web JS modules
 // stay completely unmodified while open_surface/step_surface sync localStorage.
-const KEY = 'callback.m0.note.v1'
+const KEY = 'callback.m3.tracker.v1'
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8', { ignoreBOM: true })
 

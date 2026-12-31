@@ -1,0 +1,393 @@
+/// Shared M3 Job Tracker UI built with Blood's `pkg/ui` and `ui.kit`.
+/// Covers US-01..US-08 and US-13 across Today, Jobs, Quick Add, and Detail views.
+namespace callback
+
+@derive(Eq, Show, Copy)
+pub enum Screen {
+    Today
+    Jobs
+    Add
+    Detail
+}
+
+pub enum AppMsg {
+    GoScreen(Screen)
+    OpenJob(u64)
+    EditCompany(ui.FieldChange)
+    EditPhone(ui.FieldChange)
+    EditHr(ui.FieldChange)
+    EditRole(ui.FieldChange)
+    EditNote(ui.FieldChange)
+    EditSearch(ui.FieldChange)
+    EditEmail(ui.FieldChange)
+    SubmitQuickAdd
+    SubmitMissedCall
+    ConfirmAddAnyway
+    DismissDup
+    SetFilter(Option<JobStatus>)
+    CompleteAction(u64)
+    SnoozeAction(u64)
+    SetJobStatus(u64, JobStatus)
+    AddEmailToJob(u64)
+}
+
+pub struct AppModel {
+    tracker: Tracker = Tracker.new()
+    screen: Screen = .Today
+    selected_job_id: u64 = 0u64
+    now_s: i64 = 1798740000
+    last_backup_at: i64 = 0
+    filter: Option<JobStatus> = .None
+    status_msg: str = ""
+    dup_job_id: u64 = 0u64
+    dup_pending_missed: bool = false
+    dirty_rev: u64 = 0u64
+
+    f_company: ui.TextField = ui.TextField {}
+    f_phone: ui.TextField = ui.TextField {}
+    f_hr: ui.TextField = ui.TextField {}
+    f_role: ui.TextField = ui.TextField {}
+    f_note: ui.TextField = ui.TextField {}
+    f_search: ui.TextField = ui.TextField {}
+    f_email: ui.TextField = ui.TextField {}
+}
+
+pub fn AppModel.from_json(json: str, now_s: i64) -> AppModel {
+    let model = AppModel { now_s }
+    if !json.is_empty() {
+        let res = try decode_snapshot(json)
+        if res.is_ok() {
+            let snap = res.ok().unwrap_or(Snapshot {
+                schema_version: CURRENT_SCHEMA_VERSION
+                last_backup_at: 0
+                tracker: Tracker.new()
+            })
+            model.tracker = snap.tracker
+            model.last_backup_at = snap.last_backup_at
+        }
+    }
+    model
+}
+
+pub fn AppModel.to_json(m: AppModel) -> str {
+    encode_snapshot(m.tracker, m.last_backup_at)
+}
+
+fn find_job_company(t: Tracker, job_id: u64) -> str {
+    for i in 0u64..t.jobs.len() {
+        if t.jobs[i].id == job_id {
+            if !t.jobs[i].company.is_empty() {
+                return t.jobs[i].company.clone()
+            }
+            for j in 0u64..t.contacts.len() {
+                if t.contacts[j].job_id == job_id && !t.contacts[j].phone.is_empty() {
+                    return t.contacts[j].phone.clone()
+                }
+            }
+        }
+    }
+    "Job #${job_id}"
+}
+
+fn action_label(kind: ActionType) -> str {
+    match kind {
+        .CallBack => "Call back"
+        .SendResume => "Send resume"
+        .ReplyEmail => "Reply email"
+        .AttendInterview => "Interview"
+        .FollowUp => "Follow up"
+    }
+}
+
+fn status_label(st: JobStatus) -> str {
+    match st {
+        .Called => "Called"
+        .Applied => "Applied"
+        .Interview => "Interview"
+        .Offer => "Offer"
+        .Closed => "Closed"
+    }
+}
+
+fn event_label(kind: EventType) -> str {
+    match kind {
+        .Call => "Call"
+        .MissedCall => "Missed call"
+        .Email => "Email"
+        .Note => "Note"
+    }
+}
+
+fn clear_add_fields(mut s: AppModel) {
+    s.f_company.set("")
+    s.f_phone.set("")
+    s.f_hr.set("")
+    s.f_role.set("")
+    s.f_note.set("")
+    s.dup_job_id = 0u64
+    s.dup_pending_missed = false
+}
+
+fn current_input(s: AppModel) -> QuickAddInput {
+    QuickAddInput {
+        company: s.f_company.value.clone()
+        phone: s.f_phone.value.clone()
+        hr_name: s.f_hr.value.clone()
+        role: s.f_role.value.clone()
+        notes: s.f_note.value.clone()
+    }
+}
+
+fn commit_add(mut s: AppModel, missed: bool, force: bool) {
+    let input = current_input(s)
+    if !force {
+        let dups = s.tracker.find_duplicates(input)
+        if dups.len() > 0 {
+            s.dup_job_id = dups[0].job_id
+            s.dup_pending_missed = missed
+            s.status_msg = "Possible duplicate found"
+            return
+        }
+    }
+    let res = if missed {
+        try s.tracker.log_missed_call(input, s.now_s, .None)
+    } else {
+        try s.tracker.quick_add(input, s.now_s)
+    }
+    match res {
+        .Ok(job_id) => {
+            clear_add_fields(mut s)
+            s.selected_job_id = job_id
+            s.screen = .Detail
+            s.dirty_rev += 1u64
+            s.status_msg = if missed { "Missed call logged (+1h callback)" } else { "Call saved" }
+        }
+        .Err(_) => {
+            s.status_msg = "Enter company or phone number"
+        }
+    }
+}
+
+fn draw_nav(s: AppModel, mut v: ui.View<AppMsg>) {
+    let today_kind: ui.kit.ButtonKind = if s.screen == .Today { .Primary } else { .Secondary }
+    let jobs_kind: ui.kit.ButtonKind = if s.screen == .Jobs { .Primary } else { .Secondary }
+    let add_kind: ui.kit.ButtonKind = if s.screen == .Add { .Primary } else { .Secondary }
+    v.row("nav", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.button(mut v, "nav-today", "Today", ui.kit.ButtonStyle { kind: today_kind, size: .Sm }, .Dark, AppMsg.GoScreen(.Today))
+        ui.kit.button(mut v, "nav-jobs", "Jobs", ui.kit.ButtonStyle { kind: jobs_kind, size: .Sm }, .Dark, AppMsg.GoScreen(.Jobs))
+        ui.kit.button(mut v, "nav-add", "+ Add", ui.kit.ButtonStyle { kind: add_kind, size: .Sm }, .Dark, AppMsg.GoScreen(.Add))
+    }
+}
+
+fn draw_today(s: AppModel, mut v: ui.View<AppMsg>) {
+    let heading_st = v.style(ui.Style { color: .Some(ui.Color.srgb(240, 242, 247, 1.0)), font: ui.Font { size_pt: 16.0 } })
+    let dim_st = v.style(ui.Style { color: .Some(ui.Color.srgb(170, 178, 192, 1.0)), font: ui.Font { size_pt: 12.5 } })
+    let overdue_st = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 130, 130, 1.0)), font: ui.Font { size_pt: 13.0 } })
+    let row_st = v.style(ui.Style { pad: ui.Insets.all(10.0), bg: .Some(ui.Color.srgb(38, 42, 50, 1.0)), radius: 8.0 })
+
+    let day_end = s.now_s + 86400
+    let items = s.tracker.today_items(s.now_s, day_end)
+    v.text("today-h", "Today & Overdue (${items.len()})", heading_st)
+
+    if items.len() == 0 {
+        v.text("today-empty", "All caught up. Tap + Add to log a call.", dim_st)
+    } else {
+        let count = if items.len() > 6u64 { 6u64 } else { items.len() }
+        for i in 0u64..count {
+            let item = items[i]
+            let cname = find_job_company(s.tracker, item.job_id)
+            let tag = if item.overdue { "[OVERDUE] " } else { "" }
+            let line = "${tag}${action_label(item.kind)} · ${cname}"
+            let st = if item.overdue { overdue_st } else { heading_st }
+            v.row("t-row-${item.action_id}", ui.Box { gap: 8.0, style: row_st }) { mut v =>
+                v.text("t-lbl-${item.action_id}", line, st)
+                ui.kit.button(mut v, "t-done-${item.action_id}", "Done", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.CompleteAction(item.action_id))
+                ui.kit.button(mut v, "t-snooze-${item.action_id}", "+1h", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SnoozeAction(item.action_id))
+            }
+        }
+    }
+
+    let missing = s.tracker.jobs_missing_action()
+    if missing.len() > 0 {
+        v.text("missing-h", "Open jobs missing next action: ${missing.len()}", overdue_st)
+    }
+}
+
+fn draw_jobs(s: AppModel, mut v: ui.View<AppMsg>) {
+    let dim_st = v.style(ui.Style { color: .Some(ui.Color.srgb(170, 178, 192, 1.0)), font: ui.Font { size_pt: 12.5 } })
+    let row_st = v.style(ui.Style { pad: ui.Insets.all(10.0), bg: .Some(ui.Color.srgb(38, 42, 50, 1.0)), radius: 8.0 })
+
+    ui.kit.field(mut v, "search-input", "Search phone, company, HR", s.f_search, .Dark, |move c| AppMsg.EditSearch(move c))
+
+    v.row("filters", ui.Box { gap: 6.0 }) { mut v =>
+        let all_k: ui.kit.ButtonKind = if s.filter.is_none() { .Primary } else { .Secondary }
+        let c_k: ui.kit.ButtonKind = if s.filter == .Some(.Called) { .Primary } else { .Secondary }
+        let a_k: ui.kit.ButtonKind = if s.filter == .Some(.Applied) { .Primary } else { .Secondary }
+        let i_k: ui.kit.ButtonKind = if s.filter == .Some(.Interview) { .Primary } else { .Secondary }
+        ui.kit.button(mut v, "f-all", "All", ui.kit.ButtonStyle { kind: all_k, size: .Sm }, .Dark, AppMsg.SetFilter(.None))
+        ui.kit.button(mut v, "f-cal", "Called", ui.kit.ButtonStyle { kind: c_k, size: .Sm }, .Dark, AppMsg.SetFilter(.Some(.Called)))
+        ui.kit.button(mut v, "f-app", "Applied", ui.kit.ButtonStyle { kind: a_k, size: .Sm }, .Dark, AppMsg.SetFilter(.Some(.Applied)))
+        ui.kit.button(mut v, "f-int", "Interview", ui.kit.ButtonStyle { kind: i_k, size: .Sm }, .Dark, AppMsg.SetFilter(.Some(.Interview)))
+    }
+
+    let q = s.f_search.value
+    let matched_ids = if !q.trim().is_empty() {
+        s.tracker.search_jobs(q)
+    } else if s.filter.is_some() {
+        s.tracker.filter_by_status(s.filter.unwrap_or(.Called))
+    } else {
+        let all = Vec.new<u64>()
+        for i in 0u64..s.tracker.jobs.len() {
+            all.push(s.tracker.jobs[i].id)
+        }
+        all
+    }
+
+    if matched_ids.len() == 0 {
+        v.text("jobs-empty", "No matching jobs.", dim_st)
+    } else {
+        let count = if matched_ids.len() > 6u64 { 6u64 } else { matched_ids.len() }
+        for i in 0u64..count {
+            let jid = matched_ids[i]
+            let cname = find_job_company(s.tracker, jid)
+            v.row("j-row-${jid}", ui.Box { gap: 8.0, style: row_st }) { mut v =>
+                ui.kit.button(mut v, "j-open-${jid}", cname, ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.OpenJob(jid))
+            }
+        }
+    }
+}
+
+fn draw_add(s: AppModel, mut v: ui.View<AppMsg>) {
+    let warn_st = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 200, 110, 1.0)), font: ui.Font { size_pt: 13.0 } })
+    ui.kit.field(mut v, "add-company", "Company", s.f_company, .Dark, |move c| AppMsg.EditCompany(move c))
+    ui.kit.field(mut v, "add-phone", "Phone (+91...)", s.f_phone, .Dark, |move c| AppMsg.EditPhone(move c))
+    ui.kit.field(mut v, "add-hr", "HR name (optional)", s.f_hr, .Dark, |move c| AppMsg.EditHr(move c))
+    ui.kit.field(mut v, "add-role", "Role (optional)", s.f_role, .Dark, |move c| AppMsg.EditRole(move c))
+    ui.kit.field(mut v, "add-note", "Notes (optional)", s.f_note, .Dark, |move c| AppMsg.EditNote(move c))
+
+    v.row("add-actions", ui.Box { gap: 8.0 }) { mut v =>
+        ui.kit.button(mut v, "btn-save-call", "Save Call", ui.kit.ButtonStyle { kind: .Primary, size: .Md }, .Dark, AppMsg.SubmitQuickAdd)
+        ui.kit.button(mut v, "btn-missed-call", "Missed (+1h)", ui.kit.ButtonStyle { kind: .Danger, size: .Md }, .Dark, AppMsg.SubmitMissedCall)
+    }
+
+    if s.dup_job_id > 0u64 {
+        v.text("dup-warn", "Duplicate matches Job #${s.dup_job_id}. Open existing or add anyway?", warn_st)
+        v.row("dup-actions", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "dup-open", "Open Existing", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.OpenJob(s.dup_job_id))
+            ui.kit.button(mut v, "dup-anyway", "Add Anyway", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.ConfirmAddAnyway)
+            ui.kit.button(mut v, "dup-cancel", "Cancel", ui.kit.ButtonStyle { kind: .Ghost, size: .Sm }, .Dark, AppMsg.DismissDup)
+        }
+    }
+}
+
+fn draw_detail(s: AppModel, mut v: ui.View<AppMsg>) {
+    let heading_st = v.style(ui.Style { color: .Some(ui.Color.srgb(240, 242, 247, 1.0)), font: ui.Font { size_pt: 16.0 } })
+    let dim_st = v.style(ui.Style { color: .Some(ui.Color.srgb(180, 188, 200, 1.0)), font: ui.Font { size_pt: 12.5 } })
+    let jid = s.selected_job_id
+    let cname = find_job_company(s.tracker, jid)
+    v.text("det-title", cname, heading_st)
+
+    v.row("det-status", ui.Box { gap: 6.0 }) { mut v =>
+        ui.kit.button(mut v, "st-cal", "Called", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetJobStatus(jid, .Called))
+        ui.kit.button(mut v, "st-app", "Applied", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetJobStatus(jid, .Applied))
+        ui.kit.button(mut v, "st-int", "Interview", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetJobStatus(jid, .Interview))
+        ui.kit.button(mut v, "st-off", "Offer", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetJobStatus(jid, .Offer))
+        ui.kit.button(mut v, "st-cls", "Closed", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetJobStatus(jid, .Closed))
+    }
+
+    ui.kit.field(mut v, "email-input", "Paste email or note", s.f_email, .Dark, |move c| AppMsg.EditEmail(move c))
+    ui.kit.button(mut v, "btn-add-email", "Add to Timeline", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.AddEmailToJob(jid))
+
+    let tl = s.tracker.timeline_for_job(jid)
+    v.text("tl-h", "Timeline (${tl.len()})", dim_st)
+    let count = if tl.len() > 5u64 { 5u64 } else { tl.len() }
+    for i in 0u64..count {
+        v.text("tl-item-${tl[i].id}", "${event_label(tl[i].kind)}: ${tl[i].text}", dim_st)
+    }
+}
+
+pub fn draw_app(s: AppModel, mut v: ui.View<AppMsg>) {
+    let card = v.style(ui.Style {
+        pad: ui.Insets.all(16.0)
+        bg: .Some(ui.Color.srgb(24, 27, 32, 1.0))
+        radius: 12.0
+    })
+    let title_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(245, 247, 250, 1.0))
+        font: ui.Font { size_pt: 18.0 }
+    })
+    let ok_st = v.style(ui.Style {
+        color: .Some(ui.Color.srgb(140, 220, 170, 1.0))
+        font: ui.Font { size_pt: 12.5 }
+    })
+
+    v.col("app-root", ui.Box { gap: 10.0, style: card }) { mut v =>
+        v.row("app-header", ui.Box { gap: 12.0 }) { mut v =>
+            v.text("app-title", "CallBack", title_st)
+            draw_nav(s, mut v)
+        }
+        if !s.status_msg.is_empty() {
+            v.text("app-status", s.status_msg, ok_st)
+        }
+        match s.screen {
+            .Today => draw_today(s, mut v)
+            .Jobs => draw_jobs(s, mut v)
+            .Add => draw_add(s, mut v)
+            .Detail => draw_detail(s, mut v)
+        }
+    }
+}
+
+pub fn on_app(mut s: AppModel, move msg: AppMsg, move cmds: ui.Cmds<AppMsg>) -> ui.Cmds<AppMsg> {
+    match move msg {
+        AppMsg.GoScreen(sc) => {
+            s.screen = sc
+            s.status_msg = ""
+        }
+        AppMsg.OpenJob(jid) => {
+            s.selected_job_id = jid
+            s.dup_job_id = 0u64
+            s.screen = .Detail
+        }
+        AppMsg.EditCompany(c) => { let _ = s.f_company.apply_change(c) }
+        AppMsg.EditPhone(c) => { let _ = s.f_phone.apply_change(c) }
+        AppMsg.EditHr(c) => { let _ = s.f_hr.apply_change(c) }
+        AppMsg.EditRole(c) => { let _ = s.f_role.apply_change(c) }
+        AppMsg.EditNote(c) => { let _ = s.f_note.apply_change(c) }
+        AppMsg.EditSearch(c) => { let _ = s.f_search.apply_change(c) }
+        AppMsg.EditEmail(c) => { let _ = s.f_email.apply_change(c) }
+        AppMsg.SubmitQuickAdd => commit_add(mut s, false, false)
+        AppMsg.SubmitMissedCall => commit_add(mut s, true, false)
+        AppMsg.ConfirmAddAnyway => commit_add(mut s, s.dup_pending_missed, true)
+        AppMsg.DismissDup => { s.dup_job_id = 0u64 }
+        AppMsg.SetFilter(f) => { s.filter = f }
+        AppMsg.CompleteAction(aid) => {
+            if s.tracker.complete_action(aid) {
+                s.dirty_rev += 1u64
+                s.status_msg = "Action marked done"
+            }
+        }
+        AppMsg.SnoozeAction(aid) => {
+            if s.tracker.reschedule_action(aid, s.now_s + 3600) {
+                s.dirty_rev += 1u64
+                s.status_msg = "Moved +1 hour"
+            }
+        }
+        AppMsg.SetJobStatus(jid, st) => {
+            if s.tracker.set_status(jid, st) {
+                s.dirty_rev += 1u64
+                s.status_msg = "Status: ${status_label(st)}"
+            }
+        }
+        AppMsg.AddEmailToJob(jid) => {
+            if s.tracker.paste_email(jid, s.f_email.value, s.now_s) {
+                s.f_email.set("")
+                s.dirty_rev += 1u64
+                s.status_msg = "Added to timeline"
+            } else {
+                s.status_msg = "Paste an email or note first"
+            }
+        }
+    }
+    cmds
+}
