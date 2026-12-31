@@ -35,6 +35,12 @@ pub enum AppMsg {
     CancelDelete
     TriggerExport
     TriggerImport
+    EditIvRound(ui.FieldChange)
+    EditIvLink(ui.FieldChange)
+    SetIvOffset(i64)
+    SetIvMode(InterviewMode)
+    ScheduleInterview(u64)
+    RecordOutcome(u64, InterviewResult)
 }
 
 pub struct AppModel {
@@ -52,6 +58,9 @@ pub struct AppModel {
     export_seq: u32 = 0u32
     import_seq: u32 = 0u32
 
+    iv_offset_s: i64 = 3600
+    iv_mode: InterviewMode = .Video
+
     f_company: ui.TextField = ui.TextField {}
     f_phone: ui.TextField = ui.TextField {}
     f_hr: ui.TextField = ui.TextField {}
@@ -59,6 +68,8 @@ pub struct AppModel {
     f_note: ui.TextField = ui.TextField {}
     f_search: ui.TextField = ui.TextField {}
     f_email: ui.TextField = ui.TextField {}
+    f_iv_round: ui.TextField = ui.TextField {}
+    f_iv_link: ui.TextField = ui.TextField {}
 }
 
 pub fn AppModel.from_json(json: str, now_s: i64) -> AppModel {
@@ -302,6 +313,7 @@ fn draw_add(s: AppModel, mut v: ui.View<AppMsg>) {
 fn draw_detail(s: AppModel, mut v: ui.View<AppMsg>) {
     let heading_st = v.style(ui.Style { color: .Some(ui.Color.srgb(240, 242, 247, 1.0)), font: ui.Font { size_pt: 16.0 } })
     let dim_st = v.style(ui.Style { color: .Some(ui.Color.srgb(180, 188, 200, 1.0)), font: ui.Font { size_pt: 12.5 } })
+    let warn_st = v.style(ui.Style { color: .Some(ui.Color.srgb(255, 200, 110, 1.0)), font: ui.Font { size_pt: 12.5 } })
     let jid = s.selected_job_id
     let cname = find_job_company(s.tracker, jid)
     v.text("det-title", cname, heading_st)
@@ -314,14 +326,62 @@ fn draw_detail(s: AppModel, mut v: ui.View<AppMsg>) {
         ui.kit.button(mut v, "st-cls", "Closed", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetJobStatus(jid, .Closed))
     }
 
+    // US-11 / US-12: Interviews
+    v.text("iv-h", "Interviews", heading_st)
+    ui.kit.field(mut v, "iv-round", "Round (e.g. R1)", s.f_iv_round, .Dark, |move c| AppMsg.EditIvRound(move c))
+    ui.kit.field(mut v, "iv-link", "Link or address", s.f_iv_link, .Dark, |move c| AppMsg.EditIvLink(move c))
+    v.row("iv-opts", ui.Box { gap: 6.0 }) { mut v =>
+        let k1h: ui.kit.ButtonKind = if s.iv_offset_s == 3600 { .Primary } else { .Secondary }
+        let k1d: ui.kit.ButtonKind = if s.iv_offset_s == 86400 { .Primary } else { .Secondary }
+        let k3d: ui.kit.ButtonKind = if s.iv_offset_s == 259200 { .Primary } else { .Secondary }
+        ui.kit.button(mut v, "iv-1h", "+1h", ui.kit.ButtonStyle { kind: k1h, size: .Sm }, .Dark, AppMsg.SetIvOffset(3600))
+        ui.kit.button(mut v, "iv-1d", "+1d", ui.kit.ButtonStyle { kind: k1d, size: .Sm }, .Dark, AppMsg.SetIvOffset(86400))
+        ui.kit.button(mut v, "iv-3d", "+3d", ui.kit.ButtonStyle { kind: k3d, size: .Sm }, .Dark, AppMsg.SetIvOffset(259200))
+        let km_p: ui.kit.ButtonKind = if s.iv_mode == .Phone { .Primary } else { .Secondary }
+        let km_v: ui.kit.ButtonKind = if s.iv_mode == .Video { .Primary } else { .Secondary }
+        let km_o: ui.kit.ButtonKind = if s.iv_mode == .Onsite { .Primary } else { .Secondary }
+        ui.kit.button(mut v, "iv-m-p", "Phone", ui.kit.ButtonStyle { kind: km_p, size: .Sm }, .Dark, AppMsg.SetIvMode(.Phone))
+        ui.kit.button(mut v, "iv-m-v", "Video", ui.kit.ButtonStyle { kind: km_v, size: .Sm }, .Dark, AppMsg.SetIvMode(.Video))
+        ui.kit.button(mut v, "iv-m-o", "Onsite", ui.kit.ButtonStyle { kind: km_o, size: .Sm }, .Dark, AppMsg.SetIvMode(.Onsite))
+    }
+    let proposed_start = s.now_s + s.iv_offset_s
+    let overlaps = s.tracker.find_overlapping_interviews(proposed_start, 60u32)
+    if overlaps.len() > 0 {
+        v.text("iv-overlap", "Warning: overlaps with ${overlaps.len()} existing interview(s)", warn_st)
+    }
+    ui.kit.button(mut v, "btn-sched-iv", "Schedule Interview", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.ScheduleInterview(jid))
+
+    for i in 0u64..s.tracker.interviews.len() {
+        let iv = s.tracker.interviews[i]
+        if iv.job_id == jid {
+            v.row("iv-row-${iv.id}", ui.Box { gap: 6.0 }) { mut v =>
+                v.text("iv-lbl-${iv.id}", "${iv.round} (${iv.mode}) · ${iv.result}", dim_st)
+                if iv.result == .Pending {
+                    ui.kit.button(mut v, "iv-pass-${iv.id}", "Passed", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.RecordOutcome(iv.id, .Passed))
+                    ui.kit.button(mut v, "iv-rej-${iv.id}", "Rejected", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.RecordOutcome(iv.id, .Rejected))
+                    ui.kit.button(mut v, "iv-miss-${iv.id}", "Missed", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, .Dark, AppMsg.RecordOutcome(iv.id, .Missed))
+                }
+            }
+        }
+    }
+
     ui.kit.field(mut v, "email-input", "Paste email or note", s.f_email, .Dark, |move c| AppMsg.EditEmail(move c))
     ui.kit.button(mut v, "btn-add-email", "Add to Timeline", ui.kit.ButtonStyle { kind: .Primary, size: .Sm }, .Dark, AppMsg.AddEmailToJob(jid))
 
     let tl = s.tracker.timeline_for_job(jid)
     v.text("tl-h", "Timeline (${tl.len()})", dim_st)
-    let count = if tl.len() > 5u64 { 5u64 } else { tl.len() }
+    let count = if tl.len() > 4u64 { 4u64 } else { tl.len() }
     for i in 0u64..count {
         v.text("tl-item-${tl[i].id}", "${event_label(tl[i].kind)}: ${tl[i].text}", dim_st)
+    }
+
+    if s.confirm_delete {
+        v.row("del-confirm-row", ui.Box { gap: 8.0 }) { mut v =>
+            ui.kit.button(mut v, "btn-del-yes", "Confirm Delete", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, .Dark, AppMsg.ConfirmDelete(jid))
+            ui.kit.button(mut v, "btn-del-no", "Cancel", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.CancelDelete)
+        }
+    } else {
+        ui.kit.button(mut v, "btn-del-req", "Delete Job", ui.kit.ButtonStyle { kind: .Danger, size: .Sm }, .Dark, AppMsg.RequestDelete)
     }
 }
 
@@ -451,6 +511,46 @@ pub fn on_app(mut s: AppModel, move msg: AppMsg, move cmds: ui.Cmds<AppMsg>) -> 
         }
         AppMsg.TriggerImport => {
             s.import_seq += 1u32
+        }
+        AppMsg.EditIvRound(c) => { let _ = s.f_iv_round.apply_change(c) }
+        AppMsg.EditIvLink(c) => { let _ = s.f_iv_link.apply_change(c) }
+        AppMsg.SetIvOffset(off) => { s.iv_offset_s = off }
+        AppMsg.SetIvMode(mode) => { s.iv_mode = mode }
+        AppMsg.ScheduleInterview(jid) => {
+            let round = s.f_iv_round.value.trim()
+            if round.is_empty() {
+                s.status_msg = "Enter interview round name"
+            } else {
+                let starts_at = s.now_s + s.iv_offset_s
+                let overlaps = s.tracker.find_overlapping_interviews(starts_at, 60u32)
+                let _ = s.tracker.schedule_interview(InterviewInput {
+                    job_id: jid
+                    round
+                    starts_at
+                    duration_mins: 60u32
+                    mode: s.iv_mode
+                    link: s.f_iv_link.value.clone()
+                })
+                s.f_iv_round.set("")
+                s.f_iv_link.set("")
+                s.dirty_rev += 1u64
+                s.status_msg = if overlaps.len() > 0 {
+                    "Interview scheduled (overlaps ${overlaps.len()})"
+                } else {
+                    "Interview scheduled"
+                }
+            }
+        }
+        AppMsg.RecordOutcome(iid, res) => {
+            let note = if res == .Missed { "Ask for a new slot" } else { "" }
+            if s.tracker.record_interview_outcome(iid, res, note, s.now_s) {
+                s.dirty_rev += 1u64
+                s.status_msg = if res == .Missed {
+                    "Marked Missed (follow-up created)"
+                } else {
+                    "Outcome saved: ${res}"
+                }
+            }
         }
     }
     cmds
