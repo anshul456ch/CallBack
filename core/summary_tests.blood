@@ -1,0 +1,51 @@
+namespace callback
+
+// US-14: Weekly summary counts inside [week_start_s, week_end_s)
+test "weekly summary counts calls applications and interviews in window only" {
+    let t = Tracker.new()
+    let week_start = 10000
+    let week_end = week_start + SEVEN_DAYS_SECS
+
+    // Before window (ignored)
+    let j_old = t.quick_add(QuickAddInput { company: "Old Co", phone: "9000000001" }, week_start - 1)?
+    let _ = t.add_event(j_old, .Call, week_start - 10, "Old call")
+    let _ = t.schedule_interview(InterviewInput { job_id: j_old, round: "Old R1", starts_at: week_start - 1 })
+
+    // Inside window (counted)
+    let j1 = t.quick_add(QuickAddInput { company: "Acme", phone: "9876543210" }, week_start)?
+    let _ = t.add_event(j1, .Call, week_start + 100, "Follow-up call")
+    let j2 = t.log_missed_call(QuickAddInput { company: "Beacon", phone: "9123456789" }, week_start + 200, .None)?
+    let _ = t.schedule_interview(InterviewInput { job_id: j1, round: "R1", starts_at: week_start + 3600 })
+    let _ = t.schedule_interview(InterviewInput { job_id: j2, round: "HR", starts_at: week_end - 1 })
+
+    // At/after end of window (ignored)
+    let j_next = t.quick_add(QuickAddInput { company: "Next Co" }, week_end)?
+    let _ = t.add_event(j_next, .Call, week_end, "Next week call")
+    let _ = t.schedule_interview(InterviewInput { job_id: j_next, round: "Next R1", starts_at: week_end })
+
+    let s = t.weekly_summary(week_start, week_end)
+    assert s.calls == 2u64
+    assert s.applications == 2u64
+    assert s.interviews == 2u64
+}
+
+// US-17: Delete job removes job and all related records cleanly
+test "delete job cascades contacts events actions and interviews" {
+    let t = Tracker.new()
+    let j1 = t.quick_add(QuickAddInput { company: "Keep Co", hr_name: "Asha", phone: "9876500001", notes: "Keep" }, 1000)?
+    let _ = t.add_action(j1, .FollowUp, 2000)
+    let _ = t.schedule_interview(InterviewInput { job_id: j1, round: "Keep R1", starts_at: 3000 })
+
+    let j2 = t.log_missed_call(QuickAddInput { company: "Delete Co", hr_name: "Ravi", phone: "9876500002", notes: "Drop" }, 1500, .None)?
+    let _ = t.schedule_interview(InterviewInput { job_id: j2, round: "Drop R1", starts_at: 3500 })
+
+    assert t.delete_job(j2)
+    assert !t.delete_job(j2)
+    assert !t.delete_job(999u64)
+
+    assert t.jobs.len() == 1 && t.jobs[0].id == j1
+    assert t.contacts.len() == 1 && t.contacts[0].job_id == j1
+    assert t.events.len() == 1 && t.events[0].job_id == j1
+    assert t.actions.len() == 1 && t.actions[0].job_id == j1
+    assert t.interviews.len() == 1 && t.interviews[0].job_id == j1
+}

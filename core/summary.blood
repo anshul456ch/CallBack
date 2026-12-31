@@ -1,0 +1,86 @@
+namespace callback
+
+@derive(Eq, Copy, Show)
+pub struct WeeklySummary {
+    calls: u64 = 0u64
+    applications: u64 = 0u64
+    interviews: u64 = 0u64
+}
+
+/// US-14: Counts calls (Call/MissedCall events), applications (jobs created),
+/// and interviews starting inside `[week_start_s, week_end_s)`.
+pub fn Tracker.weekly_summary(t: Tracker, week_start_s: i64, week_end_s: i64) -> WeeklySummary {
+    let calls = 0u64
+    let applications = 0u64
+    let interviews = 0u64
+
+    for i in 0u64..t.events.len() {
+        let ev = t.events[i]
+        if (ev.kind == .Call || ev.kind == .MissedCall) && ev.time >= week_start_s && ev.time < week_end_s {
+            calls += 1u64
+        }
+    }
+    for i in 0u64..t.jobs.len() {
+        let job = t.jobs[i]
+        if job.created_at >= week_start_s && job.created_at < week_end_s {
+            applications += 1u64
+        }
+    }
+    for i in 0u64..t.interviews.len() {
+        let iv = t.interviews[i]
+        if iv.starts_at >= week_start_s && iv.starts_at < week_end_s {
+            interviews += 1u64
+        }
+    }
+    WeeklySummary { calls, applications, interviews }
+}
+
+/// US-17: Delete a job and cascade-remove its contacts, events, actions, and interviews.
+pub fn Tracker.delete_job(mut t: Tracker, job_id: u64) -> bool {
+    let found = false
+    let keep_jobs = Vec.new<Job>()
+    for i in 0u64..t.jobs.len() {
+        if t.jobs[i].id == job_id {
+            found = true
+        } else {
+            keep_jobs.push(t.jobs[i].clone())
+        }
+    }
+    if !found {
+        return false
+    }
+    t.jobs = keep_jobs
+
+    let keep_contacts = Vec.new<Contact>()
+    for i in 0u64..t.contacts.len() {
+        if t.contacts[i].job_id != job_id {
+            keep_contacts.push(t.contacts[i].clone())
+        }
+    }
+    t.contacts = keep_contacts
+
+    let keep_events = Vec.new<Event>()
+    for i in 0u64..t.events.len() {
+        if t.events[i].job_id != job_id {
+            keep_events.push(t.events[i].clone())
+        }
+    }
+    t.events = keep_events
+
+    let keep_actions = Vec.new<Action>()
+    for i in 0u64..t.actions.len() {
+        if t.actions[i].job_id != job_id {
+            keep_actions.push(t.actions[i].clone())
+        }
+    }
+    t.actions = keep_actions
+
+    let keep_interviews = Vec.new<Interview>()
+    for i in 0u64..t.interviews.len() {
+        if t.interviews[i].job_id != job_id {
+            keep_interviews.push(t.interviews[i].clone())
+        }
+    }
+    t.interviews = keep_interviews
+    true
+}

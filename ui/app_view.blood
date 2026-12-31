@@ -29,6 +29,9 @@ pub enum AppMsg {
     SnoozeAction(u64)
     SetJobStatus(u64, JobStatus)
     AddEmailToJob(u64)
+    RequestDelete
+    ConfirmDelete(u64)
+    CancelDelete
 }
 
 pub struct AppModel {
@@ -41,6 +44,7 @@ pub struct AppModel {
     status_msg: str = ""
     dup_job_id: u64 = 0u64
     dup_pending_missed: bool = false
+    confirm_delete: bool = false
     dirty_rev: u64 = 0u64
 
     f_company: ui.TextField = ui.TextField {}
@@ -211,6 +215,9 @@ fn draw_today(s: AppModel, mut v: ui.View<AppMsg>) {
     if missing.len() > 0 {
         v.text("missing-h", "Open jobs missing next action: ${missing.len()}", overdue_st)
     }
+
+    let summary = s.tracker.weekly_summary(s.now_s - SEVEN_DAYS_SECS, s.now_s + 1)
+    v.text("week-sum", "This week: ${summary.calls} calls · ${summary.applications} jobs · ${summary.interviews} interviews", dim_st)
 }
 
 fn draw_jobs(s: AppModel, mut v: ui.View<AppMsg>) {
@@ -386,6 +393,17 @@ pub fn on_app(mut s: AppModel, move msg: AppMsg, move cmds: ui.Cmds<AppMsg>) -> 
                 s.status_msg = "Added to timeline"
             } else {
                 s.status_msg = "Paste an email or note first"
+            }
+        }
+        AppMsg.RequestDelete => { s.confirm_delete = true }
+        AppMsg.CancelDelete => { s.confirm_delete = false }
+        AppMsg.ConfirmDelete(jid) => {
+            if s.tracker.delete_job(jid) {
+                s.confirm_delete = false
+                s.selected_job_id = 0u64
+                s.screen = .Jobs
+                s.dirty_rev += 1u64
+                s.status_msg = "Job deleted"
             }
         }
     }
