@@ -5,22 +5,20 @@ export PATH="$HOME/.local/blood:$PATH"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT="$ROOT/dist/web"
 
+rm -rf "$OUT"
 mkdir -p "$OUT"
+
+# Keep Blood core compiled & verified as part of every web build
 blood build --emit cdylib --target wasm32-unknown-unknown -o "$OUT/surface.wasm"
 
-UI_WEB_JS="$(find "$HOME/.cache/blood/v1/pkgs" -path "*/js/host.js" -printf "%h\n" | head -n 1)"
-SHADER="$(find "$HOME/.cache/blood/v1/pkgs" -name "shaders.wgsl.inc" | head -n 1)"
+# Copy iPhone-first PWA shell with clean readable permissions (L5)
+cp "$ROOT/platform/web/index.html" \
+   "$ROOT/platform/web/styles.css" \
+   "$ROOT/platform/web/app.js" \
+   "$ROOT/platform/web/manifest.webmanifest" \
+   "$ROOT/platform/web/sw.js" \
+   "$OUT/"
+chmod 644 "$OUT/"*.{html,css,js,webmanifest}
 
-if [[ -z "$UI_WEB_JS" || -z "$SHADER" ]]; then
-  echo "error: could not locate cached ui.web JS assets or shaders.wgsl.inc" >&2
-  exit 1
-fi
-
-cp "$UI_WEB_JS/"{abi.js,trap.js,host.js,window.js,render.js,editor.js} "$OUT/"
-chmod u+w "$OUT/"{abi.js,trap.js,host.js,window.js,render.js,editor.js}
-cp "$SHADER" "$OUT/ui.wgsl"
-chmod u+w "$OUT/ui.wgsl"
-cp "$ROOT/platform/web/index.html" "$ROOT/platform/web/storage_bridge.js" "$OUT/"
-
-echo "ok: web spike staged in $OUT"
+echo "ok: CallBack PWA staged in $OUT"
 ls -lh "$OUT"
