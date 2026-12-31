@@ -1,0 +1,108 @@
+namespace callback
+
+@derive(Eq, Show, Copy)
+pub enum Source {
+    Naukri
+    LinkedIn
+    Referral
+    Other
+}
+
+@derive(Eq, Show, Copy)
+pub enum JobStatus {
+    Called
+    Applied
+    Interview
+    Offer
+    Closed
+}
+
+@derive(Eq, Show, Copy)
+pub enum ActionType {
+    CallBack
+    SendResume
+    ReplyEmail
+    AttendInterview
+    FollowUp
+}
+
+@derive(Eq, Show, Copy)
+pub enum EventType {
+    Call
+    MissedCall
+    Email
+    Note
+}
+
+@derive(Eq, Show, Copy)
+pub enum DuplicateReason {
+    SamePhone
+    SameCompanyRole
+}
+
+@derive(Copy, Show)
+pub struct AddError {
+    reason: u8 = 0u8
+}
+
+pub struct Job {
+    id: u64
+    company: str
+    role: str
+    source: Source
+    salary: str
+    location: str
+    status: JobStatus
+    created_at: i64
+}
+
+pub struct Contact {
+    id: u64
+    job_id: u64
+    name: str
+    phone: str
+    email: str
+}
+
+pub struct Event {
+    id: u64
+    job_id: u64
+    kind: EventType
+    time: i64
+    text: str
+}
+
+pub struct Action {
+    id: u64
+    job_id: u64
+    kind: ActionType
+    due_at: i64
+    done: bool
+}
+
+pub struct QuickAddInput {
+    company: str = ""
+    phone: str = ""
+    hr_name: str = ""
+    role: str = ""
+    source: Source = .Other
+    salary: str = ""
+    location: str = ""
+    notes: str = ""
+}
+
+pub struct DuplicateMatch {
+    job_id: u64
+    reason: DuplicateReason
+}
+
+pub struct Tracker {
+    next_job_id: u64 = 1u64
+    next_contact_id: u64 = 1u64
+    next_event_id: u64 = 1u64
+    next_action_id: u64 = 1u64
+    jobs: Vec<Job> = Vec.new<Job>()
+    contacts: Vec<Contact> = Vec.new<Contact>()
+    events: Vec<Event> = Vec.new<Event>()
+    actions: Vec<Action> = Vec.new<Action>()
+}

@@ -1,0 +1,209 @@
+namespace callback
+
+const ONE_HOUR_SECS: i64 = 3600
+
+pub fn Tracker.new() -> Tracker {
+    Tracker {}
+}
+
+fn lower_trim(s: str) -> str {
+    std.text.ascii_lower_str(s.trim())
+}
+
+fn has_contact_match(t: Tracker, job_id: u64, norm_query: str, text_query: str) -> bool {
+    for i in 0u64..t.contacts.len() {
+        if t.contacts[i].job_id == job_id {
+            if !norm_query.is_empty() && !t.contacts[i].phone.is_empty() {
+                if normalize_phone(t.contacts[i].phone).contains(norm_query) {
+                    return true
+                }
+            }
+            if !text_query.is_empty() && lower_trim(t.contacts[i].name).contains(text_query) {
+                return true
+            }
+        }
+    }
+    false
+}
+
+/// US-01: Add a job quickly. Requires non-empty company or phone digits.
+pub fn Tracker.quick_add(mut t: Tracker, input: QuickAddInput, now_s: i64) -> u64 fails { AddError } {
+    let company = input.company.trim()
+    let norm_phone = normalize_phone(input.phone)
+    if company.is_empty() && norm_phone.is_empty() {
+        fail AddError { reason: 1u8 }
+    }
+
+    let job_id = t.next_job_id
+    t.next_job_id += 1u64
+    t.jobs.push(Job {
+        id: job_id
+        company: company
+        role: input.role.trim()
+        source: input.source
+        salary: input.salary.trim()
+        location: input.location.trim()
+        status: .Called
+        created_at: now_s
+    })
+
+    let hr_name = input.hr_name.trim()
+    if !hr_name.is_empty() || !input.phone.trim().is_empty() {
+        let contact_id = t.next_contact_id
+        t.next_contact_id += 1u64
+        t.contacts.push(Contact {
+            id: contact_id
+            job_id
+            name: hr_name
+            phone: input.phone.trim()
+            email: ""
+        })
+    }
+
+    let notes = input.notes.trim()
+    if !notes.is_empty() {
+        let event_id = t.next_event_id
+        t.next_event_id += 1u64
+        t.events.push(Event {
+            id: event_id
+            job_id
+            kind: .Note
+            time: now_s
+            text: notes
+        })
+    }
+
+    job_id
+}
+
+/// US-02: Log a missed call and create a CallBack action due in 1 hour by default.
+pub fn Tracker.log_missed_call(
+    mut t: Tracker,
+    input: QuickAddInput,
+    now_s: i64,
+    custom_due_s: Option<i64>,
+) -> u64 fails { AddError } {
+    let job_id = t.quick_add(input, now_s)?
+    let event_id = t.next_event_id
+    t.next_event_id += 1u64
+    t.events.push(Event {
+        id: event_id
+        job_id
+        kind: .MissedCall
+        time: now_s
+        text: "Missed call"
+    })
+    let due_at = custom_due_s ?? (now_s + ONE_HOUR_SECS)
+    let _ = t.add_action(job_id, .CallBack, due_at)
+    job_id
+}
+
+/// US-03: Search jobs by phone number (normalized), company, or HR name.
+pub fn Tracker.search_jobs(t: Tracker, query: str) -> Vec<u64> {
+    let text_q = lower_trim(query)
+    let norm_q = normalize_phone(query)
+    let out = Vec.new<u64>()
+    if text_q.is_empty() && norm_q.is_empty() {
+        return out
+    }
+    for i in 0u64..t.jobs.len() {
+        let job_id = t.jobs[i].id
+        let company_hit = !text_q.is_empty() && lower_trim(t.jobs[i].company).contains(text_q)
+        if company_hit || has_contact_match(t, job_id, norm_q, text_q) {
+            out.push(job_id)
+        }
+    }
+    out
+}
+
+/// US-04: Warn when phone number or company+role matches an existing job.
+pub fn Tracker.find_duplicates(t: Tracker, input: QuickAddInput) -> Vec<DuplicateMatch> {
+    let out = Vec.new<DuplicateMatch>()
+    let norm_in = normalize_phone(input.phone)
+    let comp_in = lower_trim(input.company)
+    let role_in = lower_trim(input.role)
+
+    if !norm_in.is_empty() {
+        for i in 0u64..t.contacts.len() {
+            let existing = normalize_phone(t.contacts[i].phone)
+            if !existing.is_empty() && existing == norm_in {
+                out.push(DuplicateMatch { job_id: t.contacts[i].job_id, reason: .SamePhone })
+            }
+        }
+    }
+
+    if !comp_in.is_empty() && !role_in.is_empty() {
+        for i in 0u64..t.jobs.len() {
+            if lower_trim(t.jobs[i].company) == comp_in && lower_trim(t.jobs[i].role) == role_in {
+                out.push(DuplicateMatch { job_id: t.jobs[i].id, reason: .SameCompanyRole })
+            }
+        }
+    }
+    out
+}
+
+/// US-07: Add a follow-up action for a job.
+pub fn Tracker.add_action(mut t: Tracker, job_id: u64, kind: ActionType, due_at_s: i64) -> u64 {
+    let action_id = t.next_action_id
+    t.next_action_id += 1u64
+    t.actions.push(Action {
+        id: action_id
+        job_id
+        kind
+        due_at: due_at_s
+        done: false
+    })
+    action_id
+}
+
+pub fn Tracker.complete_action(mut t: Tracker, action_id: u64) -> bool {
+    for i in 0u64..t.actions.len() {
+        if t.actions[i].id == action_id {
+            t.actions[i].done = true
+            return true
+        }
+    }
+    false
+}
+
+fn has_pending_action(t: Tracker, job_id: u64) -> bool {
+    for i in 0u64..t.actions.len() {
+        if t.actions[i].job_id == job_id && !t.actions[i].done {
+            return true
+        }
+    }
+    false
+}
+
+/// US-07: Open jobs (status != Closed) with no pending action.
+pub fn Tracker.jobs_missing_action(t: Tracker) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0u64..t.jobs.len() {
+        if t.jobs[i].status != .Closed && !has_pending_action(t, t.jobs[i].id) {
+            out.push(t.jobs[i].id)
+        }
+    }
+    out
+}
+
+/// US-13: Update job status.
+pub fn Tracker.set_status(mut t: Tracker, job_id: u64, status: JobStatus) -> bool {
+    for i in 0u64..t.jobs.len() {
+        if t.jobs[i].id == job_id {
+            t.jobs[i].status = status
+            return true
+        }
+    }
+    false
+}
+
+/// US-13: Filter job IDs by status.
+pub fn Tracker.filter_by_status(t: Tracker, status: JobStatus) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    for i in 0u64..t.jobs.len() {
+        if t.jobs[i].status == status {
+            out.push(t.jobs[i].id)
+        }
+    }
+    out
+}

@@ -1,0 +1,188 @@
+namespace callback
+
+// US-01: Quick add validation and creation
+test "quick add requires company or phone" {
+    let t = Tracker.new()
+    let empty = QuickAddInput {}
+    let res = try t.quick_add(empty, 1767200000)
+    assert res.is_err()
+}
+
+test "quick add accepts whitespace-only as missing" {
+    let t = Tracker.new()
+    let input = QuickAddInput { company: "   ", phone: "  -  " }
+    let res = try t.quick_add(input, 1767200000)
+    assert res.is_err()
+}
+
+test "quick add succeeds with company only" {
+    let t = Tracker.new()
+    let input = QuickAddInput {
+        company: "Acme Corp"
+        hr_name: "Priya"
+        role: "Backend Engineer"
+        source: .Naukri
+        salary: "20 LPA"
+        location: "Bengaluru"
+        notes: "Asked for notice period"
+    }
+    let id = t.quick_add(input, 1767200000)?
+    assert id == 1u64
+    assert t.jobs.len() == 1
+    assert t.jobs[0].company == "Acme Corp"
+    assert t.jobs[0].status == .Called
+    assert t.jobs[0].created_at == 1767200000
+    assert t.contacts.len() == 1
+    assert t.contacts[0].name == "Priya"
+}
+
+test "quick add succeeds with phone only" {
+    let t = Tracker.new()
+    let input = QuickAddInput { phone: "+91 98765-43210" }
+    let id = t.quick_add(input, 1767200000)?
+    assert id == 1u64
+    assert t.jobs.len() == 1
+    assert t.contacts.len() == 1
+    assert normalize_phone(t.contacts[0].phone) == "9876543210"
+}
+
+// US-02: Missed call creates call-back action due in 1 hour by default
+test "missed call creates callback action due in 1 hour across midnight UTC" {
+    let t = Tracker.new()
+    // 2026-12-31T23:30:00Z = 1798759800
+    let now_s = 1798759800
+    let input = QuickAddInput { phone: "+91 98765 43210", company: "Beacon" }
+    let id = t.log_missed_call(input, now_s, .None)?
+    assert id == 1u64
+    assert t.actions.len() == 1
+    assert t.actions[0].job_id == id
+    assert t.actions[0].kind == .CallBack
+    assert t.actions[0].due_at == now_s + 3600
+    assert !t.actions[0].done
+    assert t.events.len() == 1
+    assert t.events[0].kind == .MissedCall
+}
+
+test "missed call allows custom callback due time" {
+    let t = Tracker.new()
+    let now_s = 1798759800
+    let custom_due = now_s + 7200
+    let input = QuickAddInput { phone: "9876543210" }
+    let _ = t.log_missed_call(input, now_s, .Some(custom_due))?
+    assert t.actions.len() == 1
+    assert t.actions[0].due_at == custom_due
+}
+
+// US-03: Phone normalization & search by number, company, or HR name
+test "normalizes Indian phone formats consistently" {
+    assert normalize_phone("+91 98765-43210") == "9876543210"
+    assert normalize_phone("91-98765-43210") == "9876543210"
+    assert normalize_phone("098765 43210") == "9876543210"
+    assert normalize_phone("(98765) 43210") == "9876543210"
+    assert normalize_phone("9876543210") == "9876543210"
+    assert normalize_phone("  +1-415-555-0199 ") == "14155550199"
+}
+
+test "search finds jobs by phone format, company, or HR name" {
+    let t = Tracker.new()
+    let id1 = t.quick_add(QuickAddInput {
+        company: "Acme Corp"
+        hr_name: "Priya Sharma"
+        phone: "+91 98765-43210"
+    }, 1000)?
+    let id2 = t.quick_add(QuickAddInput {
+        company: "Zeta Labs"
+        hr_name: "Rohan Mehta"
+        phone: "091234 56789"
+    }, 2000)?
+
+    let by_phone = t.search_jobs("98765 43210")
+    assert by_phone.len() == 1 && by_phone[0] == id1
+
+    let by_plus91 = t.search_jobs("+91-91234-56789")
+    assert by_plus91.len() == 1 && by_plus91[0] == id2
+
+    let by_company = t.search_jobs("acme")
+    assert by_company.len() == 1 && by_company[0] == id1
+
+    let by_hr = t.search_jobs("rohan")
+    assert by_hr.len() == 1 && by_hr[0] == id2
+
+    let none = t.search_jobs("nobody")
+    assert none.len() == 0
+}
+
+// US-04: Duplicate warning by phone or company+role
+test "detects duplicates by normalized phone or company and role" {
+    let t = Tracker.new()
+    let id1 = t.quick_add(QuickAddInput {
+        company: "Acme Corp"
+        role: "Senior Dev"
+        phone: "+91 98765-43210"
+    }, 1000)?
+
+    let dup_phone = t.find_duplicates(QuickAddInput {
+        company: "Other Co"
+        phone: "098765 43210"
+    })
+    assert dup_phone.len() == 1 && dup_phone[0].job_id == id1 && dup_phone[0].reason == .SamePhone
+
+    let dup_role = t.find_duplicates(QuickAddInput {
+        company: "acme corp"
+        role: "senior dev"
+    })
+    assert dup_role.len() == 1 && dup_role[0].job_id == id1 && dup_role[0].reason == .SameCompanyRole
+
+    let no_dup_diff_role = t.find_duplicates(QuickAddInput {
+        company: "Acme Corp"
+        role: "Staff Dev"
+    })
+    assert no_dup_diff_role.len() == 0
+}
+
+// US-07: Next action flagging for open jobs
+test "flags open jobs without a pending action and ignores closed jobs" {
+    let t = Tracker.new()
+    let open_no_action = t.quick_add(QuickAddInput { company: "Open A" }, 1000)?
+    let open_with_action = t.quick_add(QuickAddInput { company: "Open B" }, 1000)?
+    let closed_no_action = t.quick_add(QuickAddInput { company: "Closed C" }, 1000)?
+
+    let _ = t.add_action(open_with_action, .FollowUp, 5000)
+    let _ = t.set_status(closed_no_action, .Closed)
+
+    let flagged = t.jobs_missing_action()
+    assert flagged.len() == 1 && flagged[0] == open_no_action
+}
+
+test "completing the only action flags an open job again" {
+    let t = Tracker.new()
+    let id = t.quick_add(QuickAddInput { company: "Open A" }, 1000)?
+    let act_id = t.add_action(id, .SendResume, 5000)
+    assert t.jobs_missing_action().len() == 0
+    let _ = t.complete_action(act_id)
+    let flagged = t.jobs_missing_action()
+    assert flagged.len() == 1 && flagged[0] == id
+}
+
+// US-13: Status updates and filtering
+test "filters jobs by status" {
+    let t = Tracker.new()
+    let id1 = t.quick_add(QuickAddInput { company: "A" }, 1000)?
+    let id2 = t.quick_add(QuickAddInput { company: "B" }, 1000)?
+    let id3 = t.quick_add(QuickAddInput { company: "C" }, 1000)?
+
+    let _ = t.set_status(id2, .Applied)
+    let _ = t.set_status(id3, .Interview)
+
+    let called = t.filter_by_status(.Called)
+    assert called.len() == 1 && called[0] == id1
+
+    let applied = t.filter_by_status(.Applied)
+    assert applied.len() == 1 && applied[0] == id2
+
+    let interview = t.filter_by_status(.Interview)
+    assert interview.len() == 1 && interview[0] == id3
+
+    let offers = t.filter_by_status(.Offer)
+    assert offers.len() == 0
+}

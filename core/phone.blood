@@ -1,0 +1,23 @@
+namespace callback
+
+/// Extracts ASCII digits only and strips common Indian country/trunk prefixes
+/// (`+91`/`91` on 12-digit numbers, leading `0` on 11-digit numbers).
+pub fn normalize_phone(raw: str) -> str {
+    let bytes = std.bytes.of_str(raw)
+    let digits = std.bytes.Bytes.new()
+    for i in 0u64..bytes.len() {
+        let b = bytes[i]
+        if b >= 48u8 && b <= 57u8 {
+            digits.push_byte(b)
+        }
+    }
+    let s = digits.to_str() ?? ""
+    let n = s.len()
+    if n == 12u64 && s.starts_with("91") {
+        s[2u64..12u64].clone()
+    } else if n == 11u64 && s.starts_with("0") {
+        s[1u64..11u64].clone()
+    } else {
+        s.clone()
+    }
+}
