@@ -1,0 +1,64 @@
+namespace callback
+
+// US-05: Timeline per job sorted newest first
+test "timeline returns only the job's events newest first" {
+    let t = Tracker.new()
+    let id1 = t.quick_add(QuickAddInput { company: "Acme", notes: "First note" }, 1000)?
+    let id2 = t.quick_add(QuickAddInput { company: "Other", notes: "Other job" }, 1500)?
+    let _ = t.paste_email(id1, "Interview invite from HR", 2000)
+    let _ = t.add_event(id1, .Call, 3000, "Confirmed 3pm slot")
+    let _ = id2
+
+    let tl = t.timeline_for_job(id1)
+    assert tl.len() == 3
+    assert tl[0].time == 3000 && tl[0].kind == .Call
+    assert tl[1].time == 2000 && tl[1].kind == .Email
+    assert tl[2].time == 1000 && tl[2].kind == .Note
+}
+
+// US-06: Paste email ignores empty/whitespace
+test "paste email rejects blank text and saves trimmed message" {
+    let t = Tracker.new()
+    let id = t.quick_add(QuickAddInput { company: "Beacon" }, 1000)?
+    assert !t.paste_email(id, "   ", 1100)
+    assert t.paste_email(id, "  Subject: Round 1  ", 1200)
+    let tl = t.timeline_for_job(id)
+    assert tl.len() == 1
+    assert tl[0].kind == .Email
+    assert tl[0].text == "Subject: Round 1"
+}
+
+// US-08: Today view sorting (overdue first, then today by time)
+test "today items lists overdue first then today sorted ascending and skips future or done" {
+    let t = Tracker.new()
+    let id = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    // Day window: [10_000, 96_400), current time: 20_000
+    let a_future = t.add_action(id, .FollowUp, 96400)
+    let a_today_late = t.add_action(id, .SendResume, 40000)
+    let a_overdue_newer = t.add_action(id, .CallBack, 15000)
+    let a_today_early = t.add_action(id, .ReplyEmail, 25000)
+    let a_overdue_older = t.add_action(id, .CallBack, 5000)
+    let a_done = t.add_action(id, .FollowUp, 1000)
+    let _ = t.complete_action(a_done)
+    let _ = a_future
+
+    let items = t.today_items(20000, 96400)
+    assert items.len() == 4
+    assert items[0].action_id == a_overdue_older && items[0].overdue
+    assert items[1].action_id == a_overdue_newer && items[1].overdue
+    assert items[2].action_id == a_today_early && !items[2].overdue
+    assert items[3].action_id == a_today_late && !items[3].overdue
+}
+
+// US-08: Reschedule action moves it to another time
+test "reschedule action updates due time and removes from overdue" {
+    let t = Tracker.new()
+    let id = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let act = t.add_action(id, .CallBack, 5000)
+    assert t.today_items(20000, 96400)[0].overdue
+    assert t.reschedule_action(act, 30000)
+    let items = t.today_items(20000, 96400)
+    assert items.len() == 1
+    assert !items[0].overdue
+    assert items[0].due_at == 30000
+}

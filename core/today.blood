@@ -1,0 +1,107 @@
+namespace callback
+
+pub struct TodayItem {
+    action_id: u64
+    job_id: u64
+    kind: ActionType
+    due_at: i64
+    overdue: bool
+}
+
+/// US-05: Append an event (Call, MissedCall, Email, Note) to a job's timeline.
+pub fn Tracker.add_event(
+    mut t: Tracker,
+    job_id: u64,
+    kind: EventType,
+    time_s: i64,
+    text: str,
+) -> u64 {
+    let event_id = t.next_event_id
+    t.next_event_id += 1u64
+    t.events.push(Event {
+        id: event_id
+        job_id
+        kind
+        time: time_s
+        text: text.clone()
+    })
+    event_id
+}
+
+/// US-06: Paste an email or message into a job's timeline.
+pub fn Tracker.paste_email(mut t: Tracker, job_id: u64, raw: str, now_s: i64) -> bool {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    let _ = t.add_event(job_id, .Email, now_s, trimmed)
+    true
+}
+
+/// US-05: Return events for a job sorted newest first.
+pub fn Tracker.timeline_for_job(t: Tracker, job_id: u64) -> Vec<Event> {
+    let out = Vec.new<Event>()
+    for i in 0u64..t.events.len() {
+        if t.events[i].job_id == job_id {
+            out.push(Event {
+                id: t.events[i].id
+                job_id: t.events[i].job_id
+                kind: t.events[i].kind
+                time: t.events[i].time
+                text: t.events[i].text.clone()
+            })
+        }
+    }
+    // Simple insertion sort descending by time (newest first)
+    let n = out.len()
+    for i in 1u64..n {
+        let j = i
+        while j > 0u64 && out[j - 1u64].time < out[j].time {
+            let tmp = out[j - 1u64].clone()
+            out[j - 1u64] = out[j].clone()
+            out[j] = tmp
+            j -= 1u64
+        }
+    }
+    out
+}
+
+/// US-08: Return pending actions due before `day_end_s`.
+/// Overdue items (`due_at < now_s`) appear first, then today's items,
+/// each ordered ascending by `due_at`.
+pub fn Tracker.today_items(t: Tracker, now_s: i64, day_end_s: i64) -> Vec<TodayItem> {
+    let out = Vec.new<TodayItem>()
+    for i in 0u64..t.actions.len() {
+        if !t.actions[i].done && t.actions[i].due_at < day_end_s {
+            out.push(TodayItem {
+                action_id: t.actions[i].id
+                job_id: t.actions[i].job_id
+                kind: t.actions[i].kind
+                due_at: t.actions[i].due_at
+                overdue: t.actions[i].due_at < now_s
+            })
+        }
+    }
+    let n = out.len()
+    for i in 1u64..n {
+        let j = i
+        while j > 0u64 && out[j - 1u64].due_at > out[j].due_at {
+            let tmp = out[j - 1u64].clone()
+            out[j - 1u64] = out[j].clone()
+            out[j] = tmp
+            j -= 1u64
+        }
+    }
+    out
+}
+
+/// US-08: Move a pending action to a new due timestamp.
+pub fn Tracker.reschedule_action(mut t: Tracker, action_id: u64, new_due_s: i64) -> bool {
+    for i in 0u64..t.actions.len() {
+        if t.actions[i].id == action_id {
+            t.actions[i].due_at = new_due_s
+            return true
+        }
+    }
+    false
+}
