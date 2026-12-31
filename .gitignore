@@ -1,0 +1,22 @@
+# Blood build/cache artifacts
+.blood/
+target/
+*.wasm
+
+# Build outputs
+dist/
+build/
+
+# Android APK and signing secrets (NEVER commit these)
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.key
+signing.properties
+local.properties
+
+# Backup files (personal job-tracker data)
+*backup*.json
+*.ics
