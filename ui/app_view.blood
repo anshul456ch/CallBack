@@ -46,6 +46,9 @@ pub enum AppMsg {
     SetActionType(ActionType)
     SetActionOffset(i64)
     AddManualAction(u64)
+    SetAddSource(Source)
+    EditSalary(ui.FieldChange)
+    EditLocation(ui.FieldChange)
 }
 
 pub struct AppModel {
@@ -70,11 +73,14 @@ pub struct AppModel {
     iv_mode: InterviewMode = .Video
     act_kind: ActionType = .CallBack
     act_offset_s: i64 = 3600
+    add_source: Source = .Other
 
     f_company: ui.TextField = ui.TextField {}
     f_phone: ui.TextField = ui.TextField {}
     f_hr: ui.TextField = ui.TextField {}
     f_role: ui.TextField = ui.TextField {}
+    f_salary: ui.TextField = ui.TextField {}
+    f_location: ui.TextField = ui.TextField {}
     f_note: ui.TextField = ui.TextField {}
     f_search: ui.TextField = ui.TextField {}
     f_email: ui.TextField = ui.TextField {}
@@ -148,12 +154,41 @@ fn event_label(kind: EventType) -> str {
     }
 }
 
+fn source_label(src: Source) -> str {
+    match src {
+        .Naukri => "Naukri"
+        .LinkedIn => "LinkedIn"
+        .Referral => "Referral"
+        .Other => "Other"
+    }
+}
+
+fn mode_label(mode: InterviewMode) -> str {
+    match mode {
+        .Phone => "Phone"
+        .Video => "Video"
+        .Onsite => "Onsite"
+    }
+}
+
+fn result_label(res: InterviewResult) -> str {
+    match res {
+        .Pending => "Pending"
+        .Passed => "Passed"
+        .Rejected => "Rejected"
+        .Missed => "Missed"
+    }
+}
+
 fn clear_add_fields(mut s: AppModel) {
     s.f_company.set("")
     s.f_phone.set("")
     s.f_hr.set("")
     s.f_role.set("")
+    s.f_salary.set("")
+    s.f_location.set("")
     s.f_note.set("")
+    s.add_source = .Other
     s.dup_job_id = 0u64
     s.dup_pending_missed = false
 }
@@ -164,6 +199,9 @@ fn current_input(s: AppModel) -> QuickAddInput {
         phone: s.f_phone.value.clone()
         hr_name: s.f_hr.value.clone()
         role: s.f_role.value.clone()
+        source: s.add_source
+        salary: s.f_salary.value.clone()
+        location: s.f_location.value.clone()
         notes: s.f_note.value.clone()
     }
 }
@@ -304,6 +342,18 @@ fn draw_add(s: AppModel, mut v: ui.View<AppMsg>) {
     ui.kit.field(mut v, "add-phone", "Phone (+91...)", s.f_phone, .Dark, |move c| AppMsg.EditPhone(move c))
     ui.kit.field(mut v, "add-hr", "HR name (optional)", s.f_hr, .Dark, |move c| AppMsg.EditHr(move c))
     ui.kit.field(mut v, "add-role", "Role (optional)", s.f_role, .Dark, |move c| AppMsg.EditRole(move c))
+    v.row("add-src", ui.Box { gap: 4.0 }) { mut v =>
+        let ks1: ui.kit.ButtonKind = if s.add_source == .Naukri { .Primary } else { .Secondary }
+        let ks2: ui.kit.ButtonKind = if s.add_source == .LinkedIn { .Primary } else { .Secondary }
+        let ks3: ui.kit.ButtonKind = if s.add_source == .Referral { .Primary } else { .Secondary }
+        let ks4: ui.kit.ButtonKind = if s.add_source == .Other { .Primary } else { .Secondary }
+        ui.kit.button(mut v, "src-nk", "Naukri", ui.kit.ButtonStyle { kind: ks1, size: .Sm }, .Dark, AppMsg.SetAddSource(.Naukri))
+        ui.kit.button(mut v, "src-li", "LinkedIn", ui.kit.ButtonStyle { kind: ks2, size: .Sm }, .Dark, AppMsg.SetAddSource(.LinkedIn))
+        ui.kit.button(mut v, "src-rf", "Referral", ui.kit.ButtonStyle { kind: ks3, size: .Sm }, .Dark, AppMsg.SetAddSource(.Referral))
+        ui.kit.button(mut v, "src-ot", "Other", ui.kit.ButtonStyle { kind: ks4, size: .Sm }, .Dark, AppMsg.SetAddSource(.Other))
+    }
+    ui.kit.field(mut v, "add-salary", "Salary (optional)", s.f_salary, .Dark, |move c| AppMsg.EditSalary(move c))
+    ui.kit.field(mut v, "add-location", "Location (optional)", s.f_location, .Dark, |move c| AppMsg.EditLocation(move c))
     ui.kit.field(mut v, "add-note", "Notes (optional)", s.f_note, .Dark, |move c| AppMsg.EditNote(move c))
 
     v.row("add-actions", ui.Box { gap: 8.0 }) { mut v =>
@@ -328,6 +378,17 @@ fn draw_detail(s: AppModel, mut v: ui.View<AppMsg>) {
     let jid = s.selected_job_id
     let cname = find_job_company(s.tracker, jid)
     v.text("det-title", cname, heading_st)
+    for i in 0u64..s.tracker.jobs.len() {
+        let j = s.tracker.jobs[i]
+        if j.id == jid {
+            let meta = source_label(j.source)
+            if !j.role.is_empty() { meta.push(" · ${j.role}") }
+            if !j.salary.is_empty() { meta.push(" · ${j.salary}") }
+            if !j.location.is_empty() { meta.push(" · ${j.location}") }
+            v.text("det-meta", meta, dim_st)
+            break
+        }
+    }
 
     v.row("det-status", ui.Box { gap: 6.0 }) { mut v =>
         ui.kit.button(mut v, "st-cal", "Called", ui.kit.ButtonStyle { kind: .Secondary, size: .Sm }, .Dark, AppMsg.SetJobStatus(jid, .Called))
@@ -619,6 +680,9 @@ pub fn on_app(mut s: AppModel, move msg: AppMsg, move cmds: ui.Cmds<AppMsg>) -> 
             s.dirty_rev += 1u64
             s.status_msg = "Action added: ${action_label(s.act_kind)}"
         }
+        AppMsg.SetAddSource(src) => { s.add_source = src }
+        AppMsg.EditSalary(c) => { let _ = s.f_salary.apply_change(c) }
+        AppMsg.EditLocation(c) => { let _ = s.f_location.apply_change(c) }
     }
     cmds
 }
