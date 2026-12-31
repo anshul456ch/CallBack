@@ -1,0 +1,104 @@
+/// Android BloodView entry point binding the shared `ui/spike_view.blood`
+/// (`SpikeModel`, `SpikeMsg`, `draw_spike`, `on_spike`) to `ui.android.Surface`.
+namespace callback
+
+extern service AndroidBridge {
+    fn register(vm: u64) -> i32 = "blood_android_register_view"
+}
+
+struct AndroidState {
+    model: SpikeModel
+    surface: ui.android.Surface<SpikeMsg>
+    last_saved: str
+    last_handle: u64
+}
+
+@export("JNI_OnLoad")
+pub fn jni_on_load(vm: u64, reserved: u64) -> i32 needs { AndroidBridge } {
+    let _ = reserved
+    AndroidBridge.register(vm)
+}
+
+@export("blood_android_open")
+pub fn blood_android_open(snapshot: [u8]) -> u64 {
+    let text = if snapshot.len() > 0 {
+        std.text.from_utf8_slice(snapshot) ?? ""
+    } else {
+        ""
+    }
+    let model = SpikeModel.with_saved(text)
+    let surface = ui.android.Surface.new<SpikeMsg>(128u64, .Dark)
+    std.hot.box_new<AndroidState>(AndroidState {
+        model
+        surface
+        last_saved: text
+        last_handle: 0u64
+    })
+}
+
+@export("blood_android_close")
+pub fn blood_android_close(handle: u64) -> bool {
+    std.hot.try_box_drop<AndroidState>(handle)
+}
+
+@export("blood_android_event")
+pub fn blood_android_event(
+    handle: u64,
+    kind: u32,
+    mods: u32,
+    a: i32,
+    b: i32,
+    now_ns: u64,
+    reduce_motion: bool,
+    text: [u8],
+) -> u32 needs { ui.WindowHost, ui.AndroidViewHost } {
+    let .Some(s) = std.hot.try_box_take<AndroidState>(handle) else { return 0u32 }
+    defer { std.hot.box_put<AndroidState>(handle, move s) }
+
+    s.last_handle = handle
+    s.surface.inner.window.prefer(if reduce_motion { .Instant } else { .Full })
+
+    if kind == 1u32 {
+        // EV_TICK: render frame
+        s.surface.frame_with(s.model, handle, draw_spike)
+    } else if (kind == 8u32 || kind == 16u32) && text.len() > 0 {
+        // EV_TEXT / EV_COMMIT: forward committed keyboard text into the Blood TextField
+        let committed = std.text.from_utf8_slice(text) ?? ""
+        if !committed.is_empty() {
+            let _ = s.model.note.commit(committed, now_ns)
+            s.surface.inner.window.invalidate()
+        }
+    } else {
+        let ev = ui.engine.HostEvent {
+            kind
+            mods
+            a
+            b
+            t_ns: now_ns
+        }
+        ui.android.route_with(mut s.surface.inner.window, mut s.model, ev, draw_spike, on_spike)
+    }
+
+    let dirty = s.model.saved != s.last_saved
+    if dirty {
+        s.last_saved = s.model.saved.clone()
+    }
+    s.surface.view_requests(handle, 0u32, dirty)
+}
+
+@export("blood_android_snapshot")
+pub fn blood_android_snapshot(handle: u64, mut out: [u8]) -> u64 {
+    let .Some(s) = std.hot.try_box_take<AndroidState>(handle) else { return 0u64 }
+    defer { std.hot.box_put<AndroidState>(handle, move s) }
+    let bytes = std.bytes.of_str(s.model.saved)
+    let need = bytes.len()
+    let cap = out.len()
+    if cap >= need {
+        for i in 0u64..need {
+            out[i] = bytes[i]
+        }
+    }
+    need
+}
+
+pub fn main() {}
