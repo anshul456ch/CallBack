@@ -7,6 +7,7 @@ Package {
             "open_surface",
             "close_surface",
             "set_saved",
+            "set_now_s",
             "read_saved",
             "read_saved_len",
             "step_surface",

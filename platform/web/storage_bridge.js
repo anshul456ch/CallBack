@@ -21,7 +21,17 @@ WebAssembly.instantiate = async function (source, imports) {
   }
 
   let lastSaved = ''
+  let lastNowS = 0
   let activeHandle = 0n
+
+  function syncNow(handle) {
+    if (!handle || typeof raw.set_now_s !== 'function') return
+    const nowS = Math.floor(Date.now() / 1000)
+    if (nowS !== lastNowS && nowS > 0) {
+      lastNowS = nowS
+      raw.set_now_s(handle, BigInt(nowS))
+    }
+  }
 
   function syncOut(handle) {
     if (!handle) return
@@ -54,6 +64,8 @@ WebAssembly.instantiate = async function (source, imports) {
   wrappedExports.open_surface = function (width, height, reduced) {
     const handle = raw.open_surface(width, height, reduced)
     activeHandle = handle
+    lastNowS = 0
+    syncNow(handle)
     let stored = ''
     try {
       stored = localStorage.getItem(KEY) ?? ''
@@ -77,6 +89,7 @@ WebAssembly.instantiate = async function (source, imports) {
     return handle
   }
   wrappedExports.step_surface = function (...args) {
+    if (args[0] === activeHandle) syncNow(activeHandle)
     const rc = raw.step_surface(...args)
     if (args[0] === activeHandle) syncOut(activeHandle)
     return rc

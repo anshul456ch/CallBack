@@ -35,6 +35,17 @@ pub fn set_saved(handle: u64, data: [u8]) -> bool {
     true
 }
 
+@export("set_now_s")
+pub fn set_now_s(handle: u64, now_s: i64) -> bool {
+    let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return false }
+    defer { std.hot.box_put<WebState>(handle, move s) }
+    if now_s > 0 {
+        s.model.now_s = now_s
+        return true
+    }
+    false
+}
+
 @export("read_saved_len")
 pub fn read_saved_len(handle: u64) -> u32 {
     let .Some(s) = std.hot.try_box_take<WebState>(handle) else { return 0u32 }
