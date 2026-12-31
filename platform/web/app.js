@@ -1173,7 +1173,14 @@ function wireView() {
       if (!state.prep[ivId]) state.prep[ivId] = []
       state.prep[ivId][Number(idx)] = cb.checked
       saveState()
-      render()
+      const lbl = cb.nextElementSibling
+      if (lbl) lbl.classList.toggle('check-done', cb.checked)
+      const details = cb.closest('details')
+      const summary = details?.querySelector('summary')
+      if (summary) {
+        const doneCount = (state.prep[ivId] || []).filter(Boolean).length
+        summary.textContent = `Prep checklist (${doneCount}/${PREP_ITEMS.length})`
+      }
     })
   })
 
