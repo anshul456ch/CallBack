@@ -34,6 +34,21 @@ pub enum EventType {
     Note
 }
 
+@derive(Eq, Show, Copy, std.Json)
+pub enum InterviewMode {
+    Phone
+    Video
+    Onsite
+}
+
+@derive(Eq, Show, Copy, std.Json)
+pub enum InterviewResult {
+    Pending
+    Passed
+    Rejected
+    Missed
+}
+
 @derive(Eq, Show, Copy)
 pub enum DuplicateReason {
     SamePhone
@@ -84,6 +99,29 @@ pub struct Action {
     done: bool
 }
 
+@derive(Eq, std.Json)
+pub struct Interview {
+    id: u64
+    job_id: u64
+    round: str
+    starts_at: i64
+    duration_mins: u32
+    mode: InterviewMode
+    link: str
+    contact: str
+    result: InterviewResult
+}
+
+pub struct InterviewInput {
+    job_id: u64
+    round: str = ""
+    starts_at: i64 = 0
+    duration_mins: u32 = 60u32
+    mode: InterviewMode = .Video
+    link: str = ""
+    contact: str = ""
+}
+
 pub struct QuickAddInput {
     company: str = ""
     phone: str = ""
@@ -106,8 +144,10 @@ pub struct Tracker {
     next_contact_id: u64 = 1u64
     next_event_id: u64 = 1u64
     next_action_id: u64 = 1u64
+    next_interview_id: u64 = 1u64
     jobs: Vec<Job> = Vec.new<Job>()
     contacts: Vec<Contact> = Vec.new<Contact>()
     events: Vec<Event> = Vec.new<Event>()
     actions: Vec<Action> = Vec.new<Action>()
+    interviews: Vec<Interview> = Vec.new<Interview>()
 }

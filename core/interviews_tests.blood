@@ -1,0 +1,79 @@
+namespace callback
+
+// US-11: Schedule interview and overlap detection
+test "schedule interview saves details and moves job status to Interview" {
+    let t = Tracker.new()
+    let jid = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let iid = t.schedule_interview(InterviewInput {
+        job_id: jid
+        round: "Technical Round 1"
+        starts_at: 1798750800
+        duration_mins: 60u32
+        mode: .Video
+        link: "https://meet.example/abc"
+        contact: "Priya"
+    })
+    assert iid == 1u64
+    assert t.interviews.len() == 1
+    assert t.interviews[0].round == "Technical Round 1"
+    assert t.interviews[0].duration_mins == 60u32
+    assert t.interviews[0].result == .Pending
+    assert t.jobs[0].status == .Interview
+}
+
+test "detects overlapping interviews and allows back-to-back slots" {
+    let t = Tracker.new()
+    let j1 = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let j2 = t.quick_add(QuickAddInput { company: "Beacon" }, 1000)?
+    // 10:00..11:00 UTC
+    let start = 1798797600
+    let id1 = t.schedule_interview(InterviewInput {
+        job_id: j1
+        round: "R1"
+        starts_at: start
+        duration_mins: 60u32
+    })
+    // 11:00..12:00 UTC (back-to-back, NOT overlapping)
+    let ok_b2b = t.find_overlapping_interviews(start + 3600, 60u32)
+    assert ok_b2b.len() == 0
+
+    // 10:30..11:30 UTC (overlaps id1)
+    let overlaps = t.find_overlapping_interviews(start + 1800, 60u32)
+    assert overlaps.len() == 1 && overlaps[0] == id1
+    let _ = j2
+}
+
+// US-12: Record interview outcome; missed interview creates follow-up action
+test "recording passed outcome updates interview and logs timeline event" {
+    let t = Tracker.new()
+    let jid = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let iid = t.schedule_interview(InterviewInput {
+        job_id: jid
+        round: "HM Screen"
+        starts_at: 1798797600
+        duration_mins: 45u32
+    })
+    assert t.record_interview_outcome(iid, .Passed, "System design next week", 1798801200)
+    assert t.interviews[0].result == .Passed
+    let tl = t.timeline_for_job(jid)
+    assert tl.len() == 1 && tl[0].text.contains("System design next week")
+}
+
+test "missed interview creates a FollowUp action to request a new slot" {
+    let t = Tracker.new()
+    let jid = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let iid = t.schedule_interview(InterviewInput {
+        job_id: jid
+        round: "R2"
+        starts_at: 1798797600
+        duration_mins: 60u32
+    })
+    let now_s = 1798801200
+    assert t.record_interview_outcome(iid, .Missed, "Missed call link", now_s)
+    assert t.interviews[0].result == .Missed
+    assert t.actions.len() == 1
+    assert t.actions[0].job_id == jid
+    assert t.actions[0].kind == .FollowUp
+    assert t.actions[0].due_at == now_s + 3600
+    assert !t.actions[0].done
+}

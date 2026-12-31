@@ -1,0 +1,44 @@
+namespace callback
+
+// US-09: Calendar .ics export with 1 day and 1 hour VALARM alerts
+test "export interview .ics includes UTC start/end and -P1D and -PT1H alarms" {
+    // 2026-12-31T10:00:00Z = 1798711200
+    let iv = Interview {
+        id: 7u64
+        job_id: 1u64
+        round: "Technical Round 1"
+        starts_at: 1798711200
+        duration_mins: 60u32
+        mode: .Video
+        link: "https://meet.example/abc"
+        contact: "Priya"
+        result: .Pending
+    }
+    let ics = export_interview_ics(iv, "Acme Corp")
+    assert ics.contains("BEGIN:VCALENDAR")
+    assert ics.contains("END:VCALENDAR")
+    assert ics.contains("BEGIN:VEVENT")
+    assert ics.contains("SUMMARY:Acme Corp - Technical Round 1")
+    assert ics.contains("LOCATION:https://meet.example/abc")
+    assert ics.contains("DTSTART:20261231T100000Z")
+    assert ics.contains("DTEND:20261231T110000Z")
+    assert ics.contains("TRIGGER:-P1D")
+    assert ics.contains("TRIGGER:-PT1H")
+    assert ics.contains("END:VEVENT")
+}
+
+test "export action .ics includes 1 day and 1 hour alerts" {
+    let act = Action {
+        id: 3u64
+        job_id: 1u64
+        kind: .CallBack
+        due_at: 1798711200
+        done: false
+    }
+    let ics = export_action_ics(act, "Beacon")
+    assert ics.contains("BEGIN:VCALENDAR")
+    assert ics.contains("SUMMARY:Call back - Beacon")
+    assert ics.contains("DTSTART:20261231T100000Z")
+    assert ics.contains("TRIGGER:-P1D")
+    assert ics.contains("TRIGGER:-PT1H")
+}

@@ -1,0 +1,80 @@
+namespace callback
+
+/// US-11: Schedule an interview and move the job's status to Interview.
+pub fn Tracker.schedule_interview(mut t: Tracker, input: InterviewInput) -> u64 {
+    let id = t.next_interview_id
+    t.next_interview_id += 1u64
+    t.interviews.push(Interview {
+        id
+        job_id: input.job_id
+        round: input.round.trim()
+        starts_at: input.starts_at
+        duration_mins: if input.duration_mins == 0u32 { 30u32 } else { input.duration_mins }
+        mode: input.mode
+        link: input.link.trim()
+        contact: input.contact.trim()
+        result: .Pending
+    })
+    let _ = t.set_status(input.job_id, .Interview)
+    id
+}
+
+/// US-11: Find existing interviews that overlap [starts_at, starts_at + duration_mins * 60).
+/// Back-to-back interviews (end == start) do not overlap.
+pub fn Tracker.find_overlapping_interviews(
+    t: Tracker,
+    starts_at: i64,
+    duration_mins: u32,
+) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let new_end = starts_at + (duration_mins.to_i64() * 60)
+    for i in 0u64..t.interviews.len() {
+        let iv = t.interviews[i]
+        if iv.result != .Missed && iv.result != .Rejected {
+            let iv_end = iv.starts_at + (iv.duration_mins.to_i64() * 60)
+            if starts_at < iv_end && iv.starts_at < new_end {
+                out.push(iv.id)
+            }
+        }
+    }
+    out
+}
+
+/// US-12: Record the outcome of an interview and log a timeline event.
+/// If marked Missed, automatically creates a FollowUp action to request a new slot.
+pub fn Tracker.record_interview_outcome(
+    mut t: Tracker,
+    interview_id: u64,
+    result: InterviewResult,
+    note: str,
+    now_s: i64,
+) -> bool {
+    let found = false
+    let job_id = 0u64
+    let round = ""
+    for i in 0u64..t.interviews.len() {
+        if t.interviews[i].id == interview_id {
+            t.interviews[i].result = result
+            job_id = t.interviews[i].job_id
+            round = t.interviews[i].round.clone()
+            found = true
+            break
+        }
+    }
+    if !found {
+        return false
+    }
+
+    let trimmed = note.trim()
+    let text = if trimmed.is_empty() {
+        "Interview ${round}: ${result}"
+    } else {
+        "Interview ${round} (${result}): ${trimmed}"
+    }
+    let _ = t.add_event(job_id, .Note, now_s, text)
+
+    if result == .Missed {
+        let _ = t.add_action(job_id, .FollowUp, now_s + 3600)
+    }
+    true
+}
