@@ -1,0 +1,86 @@
+namespace callback
+
+/// US-21: Record the resume version name sent for a job.
+pub fn Tracker.set_job_resume(mut t: Tracker, job_id: u64, resume_name: str) -> bool {
+    for i in 0u64..t.jobs.len() {
+        if t.jobs[i].id == job_id {
+            t.jobs[i].resume_name = resume_name.clone()
+            return true
+        }
+    }
+    false
+}
+
+/// US-26: Save a question asked during an interview round.
+pub fn Tracker.add_question(
+    mut t: Tracker,
+    interview_id: u64,
+    job_id: u64,
+    topic: str,
+    question: str,
+    answer: str,
+    to_study: bool,
+) -> u64 {
+    let qid = t.next_question_id
+    t.next_question_id += 1u64
+    t.questions.push(Question {
+        id: qid,
+        interview_id,
+        job_id,
+        topic: topic.clone(),
+        question: question.clone(),
+        answer: answer.clone(),
+        to_study,
+    })
+    qid
+}
+
+fn company_name_for(t: Tracker, job_id: u64) -> str {
+    for i in 0u64..t.jobs.len() {
+        if t.jobs[i].id == job_id {
+            return t.jobs[i].company.clone()
+        }
+    }
+    ""
+}
+
+/// US-27: Case-insensitive offline search across topic, question, answer, and company.
+pub fn Tracker.search_questions(t: Tracker, query: str) -> Vec<Question> {
+    let needle = lower_trim(query)
+    let out = Vec.new<Question>()
+    for i in 0u64..t.questions.len() {
+        let q = t.questions[i]
+        if needle.is_empty() {
+            out.push(q.clone())
+        } else {
+            let comp = lower_trim(company_name_for(t, q.job_id))
+            if lower_trim(q.topic).contains(needle)
+                || lower_trim(q.question).contains(needle)
+                || lower_trim(q.answer).contains(needle)
+                || comp.contains(needle)
+            {
+                out.push(q.clone())
+            }
+        }
+    }
+    out
+}
+
+/// US-28: Suggest a follow-up due time (+24h) after a completed round; 0 if not completed.
+pub fn Tracker.suggest_followup_due(t: Tracker, interview_id: u64, now_s: i64) -> i64 {
+    for i in 0u64..t.interviews.len() {
+        let iv = t.interviews[i]
+        if iv.id == interview_id {
+            if iv.state == .Done || iv.result == .Passed || iv.result == .Rejected {
+                return now_s + 86400
+            }
+            return 0
+        }
+    }
+    0
+}
+
+/// US-28: Create a FollowUp action when the user accepts the suggested reminder.
+pub fn Tracker.accept_followup(mut t: Tracker, job_id: u64, due_at: i64) -> u64 {
+    t.add_action(job_id, .FollowUp, due_at)
+}

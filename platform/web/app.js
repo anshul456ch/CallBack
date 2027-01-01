@@ -11,6 +11,19 @@ const STORAGE_LIMIT_BYTES = 5 * 1024 * 1024
 const SEVEN_DAYS_S = 604800
 
 const STATUSES = ['Called', 'Applied', 'Interview', 'Offer', 'Closed']
+const STAGES = ['Saved', 'Applied', 'Screening', 'Interview', 'Offer', 'Rejected', 'Withdrawn', 'NoResponse', 'Closed']
+const STAGE_LABELS = {
+  Saved: 'Saved',
+  Applied: 'Applied',
+  Screening: 'Screening',
+  Interview: 'Interview',
+  Offer: 'Offer',
+  Rejected: 'Rejected',
+  Withdrawn: 'Withdrawn',
+  NoResponse: 'No response',
+  Closed: 'Closed',
+}
+const CLOSED_STAGES = new Set(['Rejected', 'Withdrawn', 'NoResponse', 'Closed'])
 const SOURCES = ['Naukri', 'LinkedIn', 'Referral', 'Other']
 const ACTION_TYPES = [
   ['CallBack', 'Call back'],
@@ -46,6 +59,8 @@ const state = {
   confirmDeleteId: null,
   theme: localStorage.getItem(THEME_KEY) || 'system',
   parsedSuggestion: null,
+  qSearch: '',
+  suggestedFollowup: null,
 }
 
 function emptyProfile() {
@@ -460,8 +475,56 @@ const displayName = (job) => {
   const c = contactFor(job.id)
   return (c && c.phone) ? c.phone : `Job #${job.id}`
 }
+const stageLabel = (s) => STAGE_LABELS[s] || s || 'Screening'
+const jobStage = (j) => (j && j.stage) ? j.stage : migrateStatusToStage(j?.status)
+const isStageClosed = (stage) => CLOSED_STAGES.has(stage)
+function stageToStatus(stage) {
+  if (stage === 'Saved' || stage === 'Applied') return 'Applied'
+  if (stage === 'Screening') return 'Called'
+  if (stage === 'Interview') return 'Interview'
+  if (stage === 'Offer') return 'Offer'
+  return 'Closed'
+}
+function safeHttpUrl(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  return /^https?:\/\//i.test(s) ? s : ''
+}
+function setJobStage(job, toStage, atS = nowS()) {
+  if (!job || !STAGES.includes(toStage)) return false
+  const fromStage = jobStage(job)
+  if (fromStage === toStage) return false
+  job.stage = toStage
+  job.status = stageToStatus(toStage)
+  if (!Array.isArray(state.tracker.stage_changes)) state.tracker.stage_changes = []
+  const cid = state.tracker.next_stage_change_id++
+  state.tracker.stage_changes.push({ id: cid, job_id: job.id, from_stage: fromStage, to_stage: toStage, time: atS })
+  return true
+}
+function lastActivityAt(jobId) {
+  let latest = 0
+  const job = jobById(jobId)
+  if (job && job.created_at > latest) latest = job.created_at
+  for (const e of (state.tracker.events || [])) {
+    if (e.job_id === jobId && e.time > latest) latest = e.time
+  }
+  for (const sc of (state.tracker.stage_changes || [])) {
+    if (sc.job_id === jobId && sc.time > latest) latest = sc.time
+  }
+  for (const iv of (state.tracker.interviews || [])) {
+    if (iv.job_id === jobId && iv.starts_at > latest) latest = iv.starts_at
+  }
+  return latest
+}
+function quietJobIds(atS = nowS()) {
+  const days = Number(state.tracker.quiet_days) > 0 ? Number(state.tracker.quiet_days) : 7
+  const threshold = atS - days * 86400
+  return state.tracker.jobs
+    .filter((j) => !isStageClosed(jobStage(j)) && lastActivityAt(j.id) <= threshold)
+    .map((j) => j.id)
+}
 const hasPendingAction = (jobId) => state.tracker.actions.some((a) => a.job_id === jobId && !a.done)
-const missingActionIds = () => state.tracker.jobs.filter((j) => j.status !== 'Closed' && !hasPendingAction(j.id)).map((j) => j.id)
+const missingActionIds = () => state.tracker.jobs.filter((j) => !isStageClosed(jobStage(j)) && !hasPendingAction(j.id)).map((j) => j.id)
 const backupOverdue = () => state.lastBackupAt <= 0 || (nowS() - state.lastBackupAt) > SEVEN_DAYS_S
 
 function findDuplicates(company, role, phone) {
@@ -484,11 +547,70 @@ function findDuplicates(company, role, phone) {
   return [...seen]
 }
 
+function interviewState(iv) {
+  return iv?.state || migrateResultToState(iv?.result)
+}
+
+function directionsHref(address) {
+  const a = String(address || '').trim()
+  return a ? `https://maps.google.com/?q=${encodeURIComponent(a)}` : ''
+}
+
+function rescheduleInterview(iv, newTime, reason = '', atS = nowS()) {
+  if (!iv || !newTime) return false
+  const oldTime = iv.starts_at
+  iv.starts_at = newTime
+  iv.state = 'Scheduled'
+  if (!Array.isArray(state.tracker.interview_changes)) state.tracker.interview_changes = []
+  const cid = state.tracker.next_interview_change_id++
+  const r = String(reason || '').trim()
+  state.tracker.interview_changes.push({ id: cid, interview_id: iv.id, old_time: oldTime, new_time: newTime, reason: r, time: atS })
+  state.tracker.events.push({
+    id: state.tracker.next_event_id++,
+    job_id: iv.job_id,
+    kind: 'Note',
+    time: atS,
+    text: r ? `Rescheduled ${iv.round} (${r}) — replace the old calendar entry.` : `Rescheduled ${iv.round} — replace the old calendar entry.`,
+  })
+  return true
+}
+
+function cancelInterview(iv, reason = '', atS = nowS()) {
+  if (!iv || interviewState(iv) === 'Cancelled') return false
+  const oldTime = iv.starts_at
+  iv.state = 'Cancelled'
+  if (!Array.isArray(state.tracker.interview_changes)) state.tracker.interview_changes = []
+  const cid = state.tracker.next_interview_change_id++
+  const r = String(reason || '').trim()
+  state.tracker.interview_changes.push({ id: cid, interview_id: iv.id, old_time: oldTime, new_time: 0, reason: r, time: atS })
+  state.tracker.events.push({
+    id: state.tracker.next_event_id++,
+    job_id: iv.job_id,
+    kind: 'Note',
+    time: atS,
+    text: r ? `Cancelled ${iv.round} (${r}) — remove the old calendar entry.` : `Cancelled ${iv.round} — remove the old calendar entry.`,
+  })
+  return true
+}
+
+function searchQuestions(query) {
+  const needle = String(query || '').trim().toLowerCase()
+  const list = state.tracker.questions || []
+  if (!needle) return list
+  return list.filter((q) => {
+    const comp = (jobById(q.job_id)?.company || '').toLowerCase()
+    return (q.topic || '').toLowerCase().includes(needle)
+      || (q.question || '').toLowerCase().includes(needle)
+      || (q.answer || '').toLowerCase().includes(needle)
+      || comp.includes(needle)
+  })
+}
+
 function findOverlaps(startS, durationMins, excludeId = null) {
   const endS = startS + durationMins * 60
   return state.tracker.interviews.filter((iv) => {
     if (excludeId && iv.id === excludeId) return false
-    if (iv.result === 'Missed' || iv.result === 'Rejected') return false
+    if (interviewState(iv) === 'Cancelled' || iv.result === 'Missed' || iv.result === 'Rejected') return false
     const ivEnd = iv.starts_at + (iv.duration_mins || 60) * 60
     return startS < ivEnd && iv.starts_at < endS
   })
@@ -545,6 +667,7 @@ function go(screen, jobId = null) {
   state.dupMatches = null
   state.pendingAdd = null
   state.parsedSuggestion = null
+  state.suggestedFollowup = null
   render()
   window.scrollTo({ top: 0 })
 }
@@ -572,6 +695,11 @@ function renderToday() {
   const overdue = pending.filter((a) => a.due_at < now)
   const today = pending.filter((a) => a.due_at >= now)
   const missing = missingActionIds()
+  const quiet = quietJobIds(now)
+  const quietDays = Number(state.tracker.quiet_days) > 0 ? Number(state.tracker.quiet_days) : 7
+  const upcomingIvs = state.tracker.interviews
+    .filter((iv) => interviewState(iv) === 'Scheduled' && iv.starts_at >= localDayStartS(now))
+    .sort((a, b) => a.starts_at - b.starts_at)
   const stats = weeklyStats()
   const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())
 
@@ -632,6 +760,33 @@ function renderToday() {
       </div>
     </div>
 
+    ${upcomingIvs.length > 0 ? `
+      <div class="section-title">Upcoming interviews (${upcomingIvs.length})</div>
+      ${upcomingIvs.slice(0, 5).map((iv) => {
+        const job = jobById(iv.job_id)
+        const joinUrl = safeHttpUrl(iv.join_link || iv.link)
+        const dirUrl = directionsHref(iv.address)
+        return `
+          <div class="card">
+            <div class="row between">
+              <div class="grow">
+                <p class="item-title">${escapeHtml(displayName(job))} · ${escapeHtml(iv.round)}</p>
+                <p class="item-time">${escapeHtml(fmtLocal(iv.starts_at))} · ${iv.duration_mins} min${iv.round_type ? ` · ${escapeHtml(iv.round_type)}` : ''}</p>
+                ${iv.interviewer ? `<p class="item-sub">Interviewer: ${escapeHtml(iv.interviewer)}</p>` : ''}
+              </div>
+              <span class="badge badge-Interview">${escapeHtml(iv.mode)}</span>
+            </div>
+            <div class="row-wrap">
+              ${joinUrl ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(joinUrl)}" target="_blank" rel="noopener">Join</a>` : ''}
+              ${dirUrl ? `<a class="btn btn-sm" href="${escapeHtml(dirUrl)}" target="_blank" rel="noopener">Directions</a>` : ''}
+              <button class="btn btn-sm" type="button" data-ics-iv="${iv.id}">Calendar</button>
+              <button class="btn btn-sm" type="button" data-open-job="${iv.job_id}">Open</button>
+            </div>
+          </div>
+        `
+      }).join('')}
+    ` : ''}
+
     ${overdue.length > 0 ? `
       <div class="section-title overdue">Overdue (${overdue.length})</div>
       ${overdue.map((a) => actionCard(a, true)).join('')}
@@ -657,6 +812,17 @@ function renderToday() {
         </div>
       </div>
     ` : ''}
+
+    ${quiet.length > 0 ? `
+      <div class="card card-warn">
+        <div class="row between">
+          <div class="grow">
+            <strong>${quiet.length} job${quiet.length === 1 ? '' : 's'} gone quiet (${quietDays}+ days)</strong>
+          </div>
+          <button class="btn btn-sm" type="button" id="btn-show-quiet">View</button>
+        </div>
+      </div>
+    ` : ''}
   `
 }
 
@@ -664,10 +830,13 @@ function renderJobs() {
   const q = state.search.trim().toLowerCase()
   const normQ = normalizePhone(q)
   const missingSet = new Set(missingActionIds())
+  const quietSet = new Set(quietJobIds())
 
   const filtered = state.tracker.jobs.filter((j) => {
+    const stg = jobStage(j)
     if (state.filterStatus === 'Missing' && !missingSet.has(j.id)) return false
-    if (state.filterStatus !== 'All' && state.filterStatus !== 'Missing' && j.status !== state.filterStatus) return false
+    if (state.filterStatus === 'Quiet' && !quietSet.has(j.id)) return false
+    if (state.filterStatus !== 'All' && state.filterStatus !== 'Missing' && state.filterStatus !== 'Quiet' && stg !== state.filterStatus && j.status !== state.filterStatus) return false
     if (!q) return true
     const c = contactFor(j.id)
     const haystack = `${j.company} ${j.role} ${j.location} ${c?.name || ''}`.toLowerCase()
@@ -677,6 +846,8 @@ function renderJobs() {
   }).sort((a, b) => (b.created_at || 0) - (a.created_at || 0))
 
   const chip = (id, label) => `<button class="chip ${state.filterStatus === id ? 'active' : ''}" type="button" data-filter="${id}">${label}</button>`
+  const allQuestions = state.tracker.questions || []
+  const matchedQs = searchQuestions(state.qSearch)
 
   return `
     <div class="field">
@@ -685,7 +856,32 @@ function renderJobs() {
     <div class="chips">
       ${chip('All', 'All')}
       ${chip('Missing', 'Needs action')}
-      ${STATUSES.map((s) => chip(s, s)).join('')}
+      ${chip('Quiet', 'Gone quiet')}
+      ${STAGES.map((s) => chip(s, stageLabel(s))).join('')}
+    </div>
+    <div class="card">
+      <details ${state.qSearch ? 'open' : ''}>
+        <summary>Question bank (${allQuestions.length})</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;padding-top:8px">
+          <div class="field">
+            <input id="qbank-search" type="search" placeholder="Search topic, question, or company..." value="${escapeHtml(state.qSearch)}" aria-label="Search question bank">
+          </div>
+          ${matchedQs.length === 0
+            ? `<p class="item-sub">${allQuestions.length === 0 ? 'Log interview questions inside any job round to build your bank.' : 'No matching questions.'}</p>`
+            : matchedQs.slice(0, 15).map((item) => `
+              <div style="border-top:1px solid var(--border);padding-top:6px">
+                <div class="row between">
+                  <strong>${escapeHtml(item.topic || 'General')}</strong>
+                  <span class="item-time">${escapeHtml(displayName(jobById(item.job_id)))}</span>
+                </div>
+                <div class="item-sub" style="color:var(--text)">${escapeHtml(item.question)}</div>
+                ${item.answer ? `<div class="item-sub">Answer: ${escapeHtml(item.answer)}</div>` : ''}
+                ${item.to_study ? '<span class="badge badge-missing">To study</span>' : ''}
+              </div>
+            `).join('')
+          }
+        </div>
+      </details>
     </div>
     ${filtered.length === 0 ? `
       <div class="card empty">
@@ -697,6 +893,8 @@ function renderJobs() {
       const c = contactFor(j.id)
       const tel = c ? telHref(c.phone) : ''
       const needsAct = missingSet.has(j.id)
+      const isQuiet = quietSet.has(j.id)
+      const stg = jobStage(j)
       return `
         <div class="card" data-open-job="${j.id}" style="cursor:pointer">
           <div class="row between">
@@ -704,10 +902,11 @@ function renderJobs() {
               <p class="item-title">${escapeHtml(displayName(j))}</p>
               <p class="item-sub">${escapeHtml([j.role, c?.name, j.location].filter(Boolean).join(' · ') || c?.phone || 'No extra details')}</p>
             </div>
-            <span class="badge badge-${j.status}">${j.status}</span>
+            <span class="badge badge-${stageToStatus(stg)}">${escapeHtml(stageLabel(stg))}</span>
           </div>
           <div class="row-wrap">
             ${needsAct ? '<span class="badge badge-missing">No next action</span>' : ''}
+            ${isQuiet ? '<span class="badge badge-overdue">Gone quiet</span>' : ''}
             ${tel ? `<a class="btn btn-sm" href="${tel}" onclick="event.stopPropagation()">Call</a>` : ''}
             <button class="btn btn-sm" type="button" data-open-job="${j.id}">Open</button>
           </div>
@@ -799,6 +998,11 @@ function renderDetail() {
     ['Reschedule', `Hi${c?.name ? ' ' + c.name : ''}, could we please reschedule our interview for ${j.role || 'the role'} at ${displayName(j)}? Happy to share alternate slots.`],
   ]
 
+  const stg = jobStage(j)
+  const stageHist = (state.tracker.stage_changes || []).filter((sc) => sc.job_id === j.id).sort((a, b) => b.time - a.time)
+  const isQuiet = quietJobIds().includes(j.id)
+  const safeLink = safeHttpUrl(j.job_link)
+
   return `
     <div class="card">
       <div class="row between">
@@ -807,8 +1011,9 @@ function renderDetail() {
           <p class="item-sub">${escapeHtml([j.role, j.source, j.salary, j.location].filter(Boolean).join(' · '))}</p>
           ${c?.name || c?.phone ? `<p class="item-sub">${escapeHtml([c.name, c.phone].filter(Boolean).join(' · '))}</p>` : ''}
         </div>
-        <span class="badge badge-${j.status}">${j.status}</span>
+        <span class="badge badge-${stageToStatus(stg)}">${escapeHtml(stageLabel(stg))}</span>
       </div>
+      ${isQuiet ? `<p class="item-sub text-warn">No update for ${Number(state.tracker.quiet_days) || 7}+ days — follow up or close this job.</p>` : ''}
       ${tel ? `
         <div class="grid-2">
           <a class="btn btn-primary" href="${tel}">Call</a>
@@ -816,8 +1021,52 @@ function renderDetail() {
         </div>
       ` : ''}
       <div class="chips">
-        ${STATUSES.map((s) => `<button class="chip ${j.status === s ? 'active' : ''}" type="button" data-set-status="${s}">${s}</button>`).join('')}
+        ${STAGES.map((s) => `<button class="chip ${stg === s ? 'active' : ''}" type="button" data-set-stage="${s}">${escapeHtml(stageLabel(s))}</button>`).join('')}
       </div>
+      <details>
+        <summary>Stage history (${stageHist.length})</summary>
+        <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px">
+          ${stageHist.length === 0
+            ? '<p class="item-sub">No stage changes recorded yet (pre-V2 jobs start without history).</p>'
+            : stageHist.map((sc) => `<div class="item-sub">${escapeHtml(stageLabel(sc.from_stage))} → <strong>${escapeHtml(stageLabel(sc.to_stage))}</strong> · ${escapeHtml(fmtLocal(sc.time))}</div>`).join('')
+          }
+        </div>
+      </details>
+    </div>
+
+    <div class="card">
+      <details ${j.job_link || j.description || j.resume_name || j.stated_ctc || j.stated_notice ? 'open' : ''}>
+        <summary>Job details &amp; what I told HR</summary>
+        <div style="display:flex;flex-direction:column;gap:10px;padding-top:8px">
+          <div class="field">
+            <label for="detail-resume-name">Resume sent</label>
+            <input id="detail-resume-name" type="text" placeholder="e.g. Anshul_Backend_v3.pdf" value="${escapeHtml(j.resume_name || '')}">
+          </div>
+          <div class="field">
+            <label for="detail-job-link">Job link</label>
+            <input id="detail-job-link" type="url" placeholder="https://..." value="${escapeHtml(j.job_link || '')}">
+          </div>
+          ${safeLink ? `<a class="btn btn-sm" href="${escapeHtml(safeLink)}" target="_blank" rel="noopener">Open job posting</a>` : ''}
+          <div class="field">
+            <label for="detail-job-desc">Job description (saved offline)</label>
+            <textarea id="detail-job-desc" placeholder="Paste JD so you keep it even if the posting is removed...">${escapeHtml(j.description || '')}</textarea>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="detail-stated-ctc">CTC quoted</label>
+              <input id="detail-stated-ctc" type="text" placeholder="e.g. 22 LPA" value="${escapeHtml(j.stated_ctc || '')}">
+            </div>
+            <div class="field">
+              <label for="detail-stated-notice">Notice quoted</label>
+              <input id="detail-stated-notice" type="text" placeholder="e.g. 30 days" value="${escapeHtml(j.stated_notice || '')}">
+            </div>
+          </div>
+          <div class="grid-2">
+            <button class="btn btn-primary btn-sm" type="button" id="btn-save-job-details">Save details</button>
+            <button class="btn btn-sm" type="button" id="btn-use-profile">Use my card</button>
+          </div>
+        </div>
+      </details>
     </div>
 
     <div class="card">
@@ -847,27 +1096,94 @@ function renderDetail() {
 
     <div class="card">
       <div class="section-title" style="margin:0">Interviews (${interviews.length})</div>
+      ${state.suggestedFollowup && state.suggestedFollowup.jobId === j.id ? `
+        <div class="card card-warn" style="margin:4px 0">
+          <strong>Send thank-you / follow-up tomorrow?</strong>
+          <p class="item-sub" style="color:inherit">After ${escapeHtml(state.suggestedFollowup.round)} · Due ${escapeHtml(fmtLocal(state.suggestedFollowup.dueAt))}</p>
+          <div class="grid-2">
+            <button class="btn btn-primary btn-sm" type="button" id="btn-accept-followup">Add reminder</button>
+            <button class="btn btn-sm" type="button" id="btn-dismiss-followup">Dismiss</button>
+          </div>
+        </div>
+      ` : ''}
       ${interviews.map((iv) => {
         const checks = state.prep[iv.id] || []
         const doneCount = checks.filter(Boolean).length
+        const ivSt = interviewState(iv)
+        const joinUrl = safeHttpUrl(iv.join_link || iv.link)
+        const dirUrl = directionsHref(iv.address)
+        const hist = (state.tracker.interview_changes || []).filter((hc) => hc.interview_id === iv.id).sort((a, b) => b.time - a.time)
+        const ivQs = (state.tracker.questions || []).filter((qq) => qq.interview_id === iv.id)
+        const badgeCls = ivSt === 'Cancelled' ? 'badge-overdue' : iv.result === 'Passed' ? 'badge-Offer' : iv.result === 'Missed' || iv.result === 'Rejected' ? 'badge-overdue' : 'badge-Interview'
+        const badgeTxt = ivSt === 'Cancelled' ? 'Cancelled' : iv.result
         return `
           <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
             <div class="row between">
               <div class="grow">
                 <strong>${escapeHtml(iv.round)} (${escapeHtml(iv.mode)})</strong>
-                <div class="item-time">${escapeHtml(fmtLocal(iv.starts_at))} · ${iv.duration_mins} min</div>
-                ${iv.link ? `<div class="item-sub">${escapeHtml(iv.link)}</div>` : ''}
+                <div class="item-time">${escapeHtml(fmtLocal(iv.starts_at))} · ${iv.duration_mins} min${iv.round_type ? ` · ${escapeHtml(iv.round_type)}` : ''}</div>
+                ${iv.interviewer ? `<div class="item-sub">Interviewer: ${escapeHtml(iv.interviewer)}</div>` : ''}
+                ${iv.join_link || iv.link ? `<div class="item-sub">${escapeHtml(iv.join_link || iv.link)}</div>` : ''}
+                ${iv.address ? `<div class="item-sub">${escapeHtml(iv.address)}</div>` : ''}
+                ${iv.next_step ? `<div class="item-sub">Next step: ${escapeHtml(iv.next_step)}</div>` : ''}
               </div>
-              <span class="badge ${iv.result === 'Passed' ? 'badge-Offer' : iv.result === 'Missed' || iv.result === 'Rejected' ? 'badge-overdue' : 'badge-Interview'}">${iv.result}</span>
+              <span class="badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
             </div>
             <div class="row-wrap">
-              ${iv.result === 'Pending' ? `
+              ${ivSt === 'Scheduled' && joinUrl ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(joinUrl)}" target="_blank" rel="noopener">Join</a>` : ''}
+              ${ivSt === 'Scheduled' && dirUrl ? `<a class="btn btn-sm" href="${escapeHtml(dirUrl)}" target="_blank" rel="noopener">Directions</a>` : ''}
+              ${ivSt === 'Scheduled' && iv.result === 'Pending' ? `
                 <button class="btn btn-primary btn-sm" type="button" data-iv-res="${iv.id}:Passed">Passed</button>
                 <button class="btn btn-sm" type="button" data-iv-res="${iv.id}:Rejected">Rejected</button>
                 <button class="btn btn-danger-outline btn-sm" type="button" data-iv-res="${iv.id}:Missed">Missed</button>
               ` : ''}
               <button class="btn btn-sm" type="button" data-ics-iv="${iv.id}">Add to Calendar</button>
             </div>
+            ${ivSt === 'Scheduled' ? `
+              <details>
+                <summary>Reschedule or cancel</summary>
+                <div style="display:flex;flex-direction:column;gap:8px;padding-top:6px">
+                  <div class="grid-2">
+                    <div class="field"><label>New date</label><input type="date" id="resched-date-${iv.id}" value="${localDateKey(iv.starts_at)}"></div>
+                    <div class="field"><label>New time</label><input type="time" id="resched-time-${iv.id}" value="${localTimeInput(iv.starts_at)}"></div>
+                  </div>
+                  <div class="field"><label>Reason (optional)</label><input type="text" id="resched-reason-${iv.id}" placeholder="HR requested new slot"></div>
+                  <div class="grid-2">
+                    <button class="btn btn-primary btn-sm" type="button" data-resched="${iv.id}">Save New Time</button>
+                    <button class="btn btn-danger-outline btn-sm" type="button" data-cancel-iv="${iv.id}">Cancel Interview</button>
+                  </div>
+                  <p class="item-sub">Reminder: replace or remove the old calendar entry after changing.</p>
+                </div>
+              </details>
+            ` : ''}
+            ${hist.length > 0 ? `
+              <details>
+                <summary>Change history (${hist.length})</summary>
+                <div style="display:flex;flex-direction:column;gap:4px;padding-top:6px">
+                  ${hist.map((hc) => `<div class="item-sub">${hc.new_time === 0 ? `Cancelled (was ${escapeHtml(fmtLocal(hc.old_time))})` : `${escapeHtml(fmtLocal(hc.old_time))} → <strong>${escapeHtml(fmtLocal(hc.new_time))}</strong>`}${hc.reason ? ` · ${escapeHtml(hc.reason)}` : ''}</div>`).join('')}
+                </div>
+              </details>
+            ` : ''}
+            <details>
+              <summary>Questions asked (${ivQs.length})</summary>
+              <div style="display:flex;flex-direction:column;gap:8px;padding-top:6px">
+                ${ivQs.map((qq) => `
+                  <div style="border-top:1px solid var(--border);padding-top:6px">
+                    <div class="row between">
+                      <strong>${escapeHtml(qq.topic || 'General')}</strong>
+                      ${qq.to_study ? '<span class="badge badge-missing">To study</span>' : ''}
+                    </div>
+                    <div class="item-sub" style="color:var(--text)">${escapeHtml(qq.question)}</div>
+                    ${qq.answer ? `<div class="item-sub">Answer: ${escapeHtml(qq.answer)}</div>` : ''}
+                  </div>
+                `).join('')}
+                <div class="field"><label>Topic</label><input type="text" id="q-topic-${iv.id}" placeholder="e.g. Databases"></div>
+                <div class="field"><label>Question</label><input type="text" id="q-text-${iv.id}" placeholder="What were you asked?"></div>
+                <div class="field"><label>How I answered</label><textarea id="q-ans-${iv.id}" placeholder="Notes or follow-up study points..."></textarea></div>
+                <label class="check-row"><input type="checkbox" id="q-study-${iv.id}"><span>Need to study this</span></label>
+                <button class="btn btn-primary btn-sm" type="button" data-add-q="${iv.id}">Save Question</button>
+              </div>
+            </details>
             <details>
               <summary>Prep checklist (${doneCount}/${PREP_ITEMS.length})</summary>
               ${PREP_ITEMS.map((item, idx) => `
@@ -884,7 +1200,19 @@ function renderDetail() {
       <details>
         <summary>+ Schedule interview</summary>
         <div style="display:flex;flex-direction:column;gap:10px;padding-top:6px">
-          <div class="field"><label for="iv-round">Round</label><input id="iv-round" type="text" placeholder="Technical Round 1"></div>
+          <div class="grid-2">
+            <div class="field"><label for="iv-round">Round</label><input id="iv-round" type="text" placeholder="Round 1"></div>
+            <div class="field">
+              <label for="iv-round-type">Type</label>
+              <select id="iv-round-type">
+                <option value="HR">HR</option>
+                <option value="Technical">Technical</option>
+                <option value="System Design">System Design</option>
+                <option value="Managerial">Managerial</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+          </div>
           <div class="grid-2">
             <div class="field"><label for="iv-date">Date</label><input id="iv-date" type="date" value="${defaultDate}"></div>
             <div class="field"><label for="iv-time">Time</label><input id="iv-time" type="time" value="11:00"></div>
@@ -899,7 +1227,10 @@ function renderDetail() {
               <input id="iv-dur" type="number" inputmode="numeric" value="60" min="15" max="240">
             </div>
           </div>
-          <div class="field"><label for="iv-link">Link or address</label><input id="iv-link" type="text" placeholder="https://meet.google.com/..."></div>
+          <div class="field"><label for="iv-interviewer">Interviewer (optional)</label><input id="iv-interviewer" type="text" placeholder="Name / role"></div>
+          <div class="field"><label for="iv-link">Meeting link (for video)</label><input id="iv-link" type="url" placeholder="https://meet.google.com/..."></div>
+          <div class="field"><label for="iv-address">Address (for onsite)</label><input id="iv-address" type="text" placeholder="Office address"></div>
+          <div class="field"><label for="iv-next-step">Next step (optional)</label><input id="iv-next-step" type="text" placeholder="e.g. Await HR call"></div>
           <div id="iv-overlap-warn" class="item-sub text-warn" hidden></div>
           <button class="btn btn-primary" type="button" id="btn-sched-iv">Schedule Interview</button>
         </div>
@@ -962,8 +1293,28 @@ function renderSettings() {
   const usedKb = (usedBytes / 1024).toFixed(1)
   const nearLimit = usedBytes > STORAGE_LIMIT_BYTES * 0.8
   const hasPreV3 = !!localStorage.getItem(PRE_V3_BACKUP_KEY)
+  const profile = state.tracker.profile || emptyProfile()
+  const quietDays = Number(state.tracker.quiet_days) > 0 ? Number(state.tracker.quiet_days) : 7
   return `
     ${state.corruptRaw !== null ? renderCorruptBanner() : ''}
+    <div class="card">
+      <div class="section-title" style="margin:0">My CTC &amp; Notice Card</div>
+      <p class="item-sub">Keep these handy so you answer HR consistently.</p>
+      <div class="grid-2">
+        <div class="field"><label for="prof-cur-ctc">Current CTC</label><input id="prof-cur-ctc" type="text" placeholder="e.g. 18 LPA" value="${escapeHtml(profile.current_ctc || '')}"></div>
+        <div class="field"><label for="prof-exp-ctc">Expected CTC</label><input id="prof-exp-ctc" type="text" placeholder="e.g. 24 LPA" value="${escapeHtml(profile.expected_ctc || '')}"></div>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label for="prof-notice">Notice period</label><input id="prof-notice" type="text" placeholder="e.g. 60 days" value="${escapeHtml(profile.notice_period || '')}"></div>
+        <div class="field"><label for="prof-lwd">Last working day</label><input id="prof-lwd" type="date" value="${escapeHtml(profile.last_working_day || '')}"></div>
+      </div>
+      <div class="field">
+        <label for="setting-quiet-days">Flag jobs gone quiet after (days)</label>
+        <input id="setting-quiet-days" type="number" inputmode="numeric" min="1" max="90" value="${quietDays}">
+      </div>
+      <button class="btn btn-primary btn-sm" type="button" id="btn-save-profile">Save Card &amp; Settings</button>
+    </div>
+
     <div class="card">
       <div class="section-title" style="margin:0">Backup &amp; Restore</div>
       <p class="item-title ${overdue ? 'text-warn' : 'text-ok'}">
@@ -1052,7 +1403,10 @@ function submitQuickAdd(missed, force = false) {
 
   const now = nowS()
   const jobId = state.tracker.next_job_id++
-  state.tracker.jobs.push({ id: jobId, company, role, source, salary, location, status: 'Called', created_at: now })
+  state.tracker.jobs.push({
+    id: jobId, company, role, source, salary, location, status: 'Called', created_at: now,
+    stage: 'Screening', job_link: '', description: '', resume_name: '', stated_ctc: '', stated_notice: '',
+  })
   if (hr_name || phone) {
     state.tracker.contacts.push({ id: state.tracker.next_contact_id++, job_id: jobId, name: hr_name, phone, email: '' })
   }
@@ -1084,6 +1438,10 @@ function wireView() {
   document.getElementById('btn-go-backup')?.addEventListener('click', () => go('settings'))
   document.getElementById('btn-show-missing')?.addEventListener('click', () => {
     state.filterStatus = 'Missing'
+    go('jobs')
+  })
+  document.getElementById('btn-show-quiet')?.addEventListener('click', () => {
+    state.filterStatus = 'Quiet'
     go('jobs')
   })
 
@@ -1146,7 +1504,8 @@ function wireView() {
       if (!iv) return
       const job = jobById(iv.job_id)
       const endS = iv.starts_at + (iv.duration_mins || 60) * 60
-      const ics = buildIcs(`interview-${iv.id}@callback.local`, `${displayName(job)} - ${iv.round}`, iv.link, iv.starts_at, endS)
+      const loc = iv.join_link || iv.link || iv.address || ''
+      const ics = buildIcs(`interview-${iv.id}@callback.local`, `${displayName(job)} - ${iv.round}`, loc, iv.starts_at, endS)
       downloadFile(`callback-interview-${iv.id}.ics`, ics, 'text/calendar;charset=utf-8')
       showToast('Calendar reminder ready')
     })
@@ -1160,6 +1519,19 @@ function wireView() {
       state.search = searchEl.value
       render()
       const next = document.getElementById('jobs-search')
+      if (next) {
+        next.focus()
+        next.setSelectionRange(pos, pos)
+      }
+    })
+  }
+  const qbankEl = document.getElementById('qbank-search')
+  if (qbankEl) {
+    qbankEl.addEventListener('input', () => {
+      const pos = qbankEl.selectionStart
+      state.qSearch = qbankEl.value
+      render()
+      const next = document.getElementById('qbank-search')
       if (next) {
         next.focus()
         next.setSelectionRange(pos, pos)
@@ -1181,7 +1553,10 @@ function wireView() {
     if (!p) return
     const now = nowS()
     const jobId = state.tracker.next_job_id++
-    state.tracker.jobs.push({ id: jobId, company: p.company, role: p.role, source: p.source, salary: p.salary, location: p.location, status: 'Called', created_at: now })
+    state.tracker.jobs.push({
+      id: jobId, company: p.company, role: p.role, source: p.source, salary: p.salary, location: p.location, status: 'Called', created_at: now,
+      stage: 'Screening', job_link: '', description: '', resume_name: '', stated_ctc: '', stated_notice: '',
+    })
     if (p.hr_name || p.phone) state.tracker.contacts.push({ id: state.tracker.next_contact_id++, job_id: jobId, name: p.hr_name, phone: p.phone, email: '' })
     if (p.notes) state.tracker.events.push({ id: state.tracker.next_event_id++, job_id: jobId, kind: 'Note', time: now, text: p.notes })
     if (p.missed) {
@@ -1206,16 +1581,43 @@ function wireView() {
     }
   })
 
-  // Detail status, actions, interviews, prep, templates, timeline, delete
-  document.querySelectorAll('[data-set-status]').forEach((btn) => {
+  // Detail stage, job details, actions, interviews, prep, templates, timeline, delete
+  document.querySelectorAll('[data-set-stage]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const j = jobById(state.selectedJobId)
       if (!j) return
-      j.status = btn.dataset.setStatus
-      saveState()
-      render()
-      showToast(`Status: ${j.status}`)
+      const next = btn.dataset.setStage
+      if (setJobStage(j, next)) {
+        saveState()
+        render()
+        showToast(`Stage: ${stageLabel(next)}`)
+      }
     })
+  })
+  document.getElementById('btn-save-job-details')?.addEventListener('click', () => {
+    const j = jobById(state.selectedJobId)
+    if (!j) return
+    j.resume_name = (document.getElementById('detail-resume-name')?.value || '').trim()
+    j.job_link = (document.getElementById('detail-job-link')?.value || '').trim()
+    j.description = (document.getElementById('detail-job-desc')?.value || '').trim()
+    j.stated_ctc = (document.getElementById('detail-stated-ctc')?.value || '').trim()
+    j.stated_notice = (document.getElementById('detail-stated-notice')?.value || '').trim()
+    if (saveState()) {
+      render()
+      showToast('Job details saved')
+    }
+  })
+  document.getElementById('btn-use-profile')?.addEventListener('click', () => {
+    const p = state.tracker.profile || emptyProfile()
+    const ctcEl = document.getElementById('detail-stated-ctc')
+    const noticeEl = document.getElementById('detail-stated-notice')
+    if (!p.expected_ctc && !p.current_ctc && !p.notice_period) {
+      showToast('Fill your CTC & Notice card in Settings first')
+      return
+    }
+    if (ctcEl && (p.expected_ctc || p.current_ctc)) ctcEl.value = p.expected_ctc || p.current_ctc
+    if (noticeEl && p.notice_period) noticeEl.value = p.notice_period
+    showToast('Filled from your card — tap Save details')
   })
   document.getElementById('btn-add-action')?.addEventListener('click', () => {
     const kind = document.getElementById('new-act-type')?.value || 'FollowUp'
@@ -1247,19 +1649,27 @@ function wireView() {
 
   document.getElementById('btn-sched-iv')?.addEventListener('click', () => {
     const round = (document.getElementById('iv-round')?.value || '').trim() || 'Interview'
+    const round_type = (document.getElementById('iv-round-type')?.value || '').trim()
     const start = combineLocalDateTime(document.getElementById('iv-date')?.value, document.getElementById('iv-time')?.value)
     const dur = Math.max(15, Number(document.getElementById('iv-dur')?.value) || 60)
     const mode = document.getElementById('iv-mode')?.value || 'Video'
-    const link = (document.getElementById('iv-link')?.value || '').trim()
+    const interviewer = (document.getElementById('iv-interviewer')?.value || '').trim()
+    const join_link = (document.getElementById('iv-link')?.value || '').trim()
+    const address = (document.getElementById('iv-address')?.value || '').trim()
+    const next_step = (document.getElementById('iv-next-step')?.value || '').trim()
     if (!start) {
       showToast('Pick a valid date and time')
       return
     }
     const ov = findOverlaps(start, dur)
     const id = state.tracker.next_interview_id++
-    state.tracker.interviews.push({ id, job_id: state.selectedJobId, round, starts_at: start, duration_mins: dur, mode, link, contact: '', result: 'Pending' })
+    state.tracker.interviews.push({
+      id, job_id: state.selectedJobId, round, starts_at: start, duration_mins: dur, mode,
+      link: join_link || address, contact: '', result: 'Pending',
+      round_type, interviewer, state: 'Scheduled', join_link, address, next_step,
+    })
     const j = jobById(state.selectedJobId)
-    if (j) j.status = 'Interview'
+    if (j) setJobStage(j, 'Interview')
     saveState()
     render()
     showToast(ov.length > 0 ? 'Scheduled (note: overlaps another slot)' : 'Interview scheduled')
@@ -1271,14 +1681,97 @@ function wireView() {
       const iv = state.tracker.interviews.find((x) => x.id === Number(idStr))
       if (!iv) return
       iv.result = result
+      iv.state = migrateResultToState(result)
       const now = nowS()
       state.tracker.events.push({ id: state.tracker.next_event_id++, job_id: iv.job_id, kind: 'Note', time: now, text: `Interview ${iv.round}: ${result}` })
       if (result === 'Missed') {
         state.tracker.actions.push({ id: state.tracker.next_action_id++, job_id: iv.job_id, kind: 'FollowUp', due_at: now + 3600, done: false })
+        state.suggestedFollowup = null
+      } else {
+        state.suggestedFollowup = { jobId: iv.job_id, round: iv.round, dueAt: now + 86400 }
       }
       saveState()
       render()
       showToast(result === 'Missed' ? 'Marked Missed — follow-up added' : `Marked ${result}`)
+    })
+  })
+
+  document.getElementById('btn-accept-followup')?.addEventListener('click', () => {
+    const sug = state.suggestedFollowup
+    if (!sug) return
+    state.tracker.actions.push({ id: state.tracker.next_action_id++, job_id: sug.jobId, kind: 'FollowUp', due_at: sug.dueAt, done: false })
+    state.suggestedFollowup = null
+    saveState()
+    render()
+    showToast('Follow-up reminder added')
+  })
+  document.getElementById('btn-dismiss-followup')?.addEventListener('click', () => {
+    state.suggestedFollowup = null
+    render()
+  })
+
+  document.querySelectorAll('[data-add-q]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ivId = Number(btn.dataset.addQ)
+      const iv = state.tracker.interviews.find((x) => x.id === ivId)
+      if (!iv) return
+      const topic = (document.getElementById(`q-topic-${ivId}`)?.value || '').trim()
+      const question = (document.getElementById(`q-text-${ivId}`)?.value || '').trim()
+      const answer = (document.getElementById(`q-ans-${ivId}`)?.value || '').trim()
+      const to_study = !!document.getElementById(`q-study-${ivId}`)?.checked
+      if (!question) {
+        showToast('Enter the question first')
+        return
+      }
+      if (!Array.isArray(state.tracker.questions)) state.tracker.questions = []
+      state.tracker.questions.push({
+        id: state.tracker.next_question_id++,
+        interview_id: ivId,
+        job_id: iv.job_id,
+        topic,
+        question,
+        answer,
+        to_study,
+      })
+      saveState()
+      render()
+      showToast('Question saved to bank')
+    })
+  })
+
+  document.querySelectorAll('[data-resched]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = Number(btn.dataset.resched)
+      const iv = state.tracker.interviews.find((x) => x.id === id)
+      if (!iv) return
+      const newTime = combineLocalDateTime(
+        document.getElementById(`resched-date-${id}`)?.value,
+        document.getElementById(`resched-time-${id}`)?.value,
+      )
+      const reason = (document.getElementById(`resched-reason-${id}`)?.value || '').trim()
+      if (!newTime) {
+        showToast('Pick a valid new date and time')
+        return
+      }
+      if (rescheduleInterview(iv, newTime, reason)) {
+        saveState()
+        render()
+        showToast('Rescheduled — replace old calendar entry')
+      }
+    })
+  })
+
+  document.querySelectorAll('[data-cancel-iv]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = Number(btn.dataset.cancelIv)
+      const iv = state.tracker.interviews.find((x) => x.id === id)
+      if (!iv) return
+      const reason = (document.getElementById(`resched-reason-${id}`)?.value || '').trim()
+      if (cancelInterview(iv, reason)) {
+        saveState()
+        render()
+        showToast('Cancelled — remove old calendar entry')
+      }
     })
   })
 
@@ -1361,7 +1854,21 @@ function wireView() {
     showToast('Job deleted', true)
   })
 
-  // Settings: Export / Import / Theme
+  // Settings: Profile card, Gone quiet, Export / Import / Theme
+  document.getElementById('btn-save-profile')?.addEventListener('click', () => {
+    state.tracker.profile = {
+      current_ctc: (document.getElementById('prof-cur-ctc')?.value || '').trim(),
+      expected_ctc: (document.getElementById('prof-exp-ctc')?.value || '').trim(),
+      notice_period: (document.getElementById('prof-notice')?.value || '').trim(),
+      last_working_day: (document.getElementById('prof-lwd')?.value || '').trim(),
+    }
+    const rawDays = Number(document.getElementById('setting-quiet-days')?.value)
+    state.tracker.quiet_days = Number.isFinite(rawDays) && rawDays >= 1 ? Math.floor(rawDays) : 7
+    if (saveState()) {
+      render()
+      showToast('Card & settings saved')
+    }
+  })
   document.getElementById('btn-export-json')?.addEventListener('click', () => {
     const ts = nowS()
     const json = JSON.stringify({

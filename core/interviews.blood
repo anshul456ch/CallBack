@@ -14,13 +14,15 @@ pub fn Tracker.schedule_interview(mut t: Tracker, input: InterviewInput) -> u64 
         link: input.link.trim()
         contact: input.contact.trim()
         result: .Pending
+        state: .Scheduled
+        join_link: input.link.trim()
     })
     let _ = t.set_status(input.job_id, .Interview)
     id
 }
 
 /// US-11: Find existing interviews that overlap [starts_at, starts_at + duration_mins * 60).
-/// Back-to-back interviews (end == start) do not overlap.
+/// Back-to-back interviews (end == start) do not overlap. Cancelled interviews are ignored.
 pub fn Tracker.find_overlapping_interviews(
     t: Tracker,
     starts_at: i64,
@@ -30,7 +32,7 @@ pub fn Tracker.find_overlapping_interviews(
     let new_end = starts_at + (duration_mins.to_i64() * 60)
     for i in 0u64..t.interviews.len() {
         let iv = t.interviews[i]
-        if iv.result != .Missed && iv.result != .Rejected {
+        if iv.state != .Cancelled && iv.result != .Missed && iv.result != .Rejected {
             let iv_end = iv.starts_at + (iv.duration_mins.to_i64() * 60)
             if starts_at < iv_end && iv.starts_at < new_end {
                 out.push(iv.id)
@@ -40,7 +42,7 @@ pub fn Tracker.find_overlapping_interviews(
     out
 }
 
-/// US-12: Record the outcome of an interview and log a timeline event.
+/// US-12 & US-23: Record the outcome of an interview, sync V2 state, and log a timeline event.
 /// If marked Missed, automatically creates a FollowUp action to request a new slot.
 pub fn Tracker.record_interview_outcome(
     mut t: Tracker,
@@ -52,9 +54,16 @@ pub fn Tracker.record_interview_outcome(
     let found = false
     let job_id = 0u64
     let round = ""
+    let next_state = match result {
+        .Pending => InterviewState.Scheduled
+        .Passed => InterviewState.Done
+        .Rejected => InterviewState.Done
+        .Missed => InterviewState.Missed
+    }
     for i in 0u64..t.interviews.len() {
         if t.interviews[i].id == interview_id {
             t.interviews[i].result = result
+            t.interviews[i].state = next_state
             job_id = t.interviews[i].job_id
             round = t.interviews[i].round.clone()
             found = true
@@ -77,4 +86,133 @@ pub fn Tracker.record_interview_outcome(
         let _ = t.add_action(job_id, .FollowUp, now_s + 3600)
     }
     true
+}
+
+/// US-23 & US-25: Update structured round details and join info.
+pub fn Tracker.update_interview_round(
+    mut t: Tracker,
+    interview_id: u64,
+    round_type: str,
+    interviewer: str,
+    join_link: str,
+    address: str,
+    next_step: str,
+) -> bool {
+    for i in 0u64..t.interviews.len() {
+        if t.interviews[i].id == interview_id {
+            t.interviews[i].round_type = round_type.clone()
+            t.interviews[i].interviewer = interviewer.clone()
+            t.interviews[i].join_link = join_link.clone()
+            if !join_link.is_empty() {
+                t.interviews[i].link = join_link.clone()
+            } else if !address.is_empty() {
+                t.interviews[i].link = address.clone()
+            }
+            t.interviews[i].address = address.clone()
+            t.interviews[i].next_step = next_step.clone()
+            return true
+        }
+    }
+    false
+}
+
+/// US-24: Move an interview to a new time, keep history, and remind to replace calendar entry.
+pub fn Tracker.reschedule_interview(
+    mut t: Tracker,
+    interview_id: u64,
+    new_time: i64,
+    reason: str,
+    now_s: i64,
+) -> bool {
+    let found = false
+    let job_id = 0u64
+    let old_time = 0
+    let round = ""
+    for i in 0u64..t.interviews.len() {
+        if t.interviews[i].id == interview_id {
+            old_time = t.interviews[i].starts_at
+            job_id = t.interviews[i].job_id
+            round = t.interviews[i].round.clone()
+            t.interviews[i].starts_at = new_time
+            t.interviews[i].state = .Scheduled
+            found = true
+            break
+        }
+    }
+    if !found {
+        return false
+    }
+    let cid = t.next_interview_change_id
+    t.next_interview_change_id += 1u64
+    t.interview_changes.push(InterviewChange {
+        id: cid,
+        interview_id,
+        old_time,
+        new_time,
+        reason: reason.clone(),
+        time: now_s,
+    })
+    let trimmed = reason.trim()
+    let note = if trimmed.is_empty() {
+        "Rescheduled ${round} — replace the old calendar entry."
+    } else {
+        "Rescheduled ${round} (${trimmed}) — replace the old calendar entry."
+    }
+    let _ = t.add_event(job_id, .Note, now_s, note)
+    true
+}
+
+/// US-24: Cancel an interview, keep history (new_time = 0), and remind to remove calendar entry.
+pub fn Tracker.cancel_interview(
+    mut t: Tracker,
+    interview_id: u64,
+    reason: str,
+    now_s: i64,
+) -> bool {
+    let found = false
+    let job_id = 0u64
+    let old_time = 0
+    let round = ""
+    for i in 0u64..t.interviews.len() {
+        if t.interviews[i].id == interview_id {
+            old_time = t.interviews[i].starts_at
+            job_id = t.interviews[i].job_id
+            round = t.interviews[i].round.clone()
+            t.interviews[i].state = .Cancelled
+            found = true
+            break
+        }
+    }
+    if !found {
+        return false
+    }
+    let cid = t.next_interview_change_id
+    t.next_interview_change_id += 1u64
+    t.interview_changes.push(InterviewChange {
+        id: cid,
+        interview_id,
+        old_time,
+        new_time: 0,
+        reason: reason.clone(),
+        time: now_s,
+    })
+    let trimmed = reason.trim()
+    let note = if trimmed.is_empty() {
+        "Cancelled ${round} — remove the old calendar entry."
+    } else {
+        "Cancelled ${round} (${trimmed}) — remove the old calendar entry."
+    }
+    let _ = t.add_event(job_id, .Note, now_s, note)
+    true
+}
+
+/// US-24: Return all recorded reschedule/cancel changes for an interview.
+pub fn Tracker.interview_history(t: Tracker, interview_id: u64) -> Vec<InterviewChange> {
+    let out = Vec.new<InterviewChange>()
+    for i in 0u64..t.interview_changes.len() {
+        if t.interview_changes[i].interview_id == interview_id {
+            out.push(t.interview_changes[i].clone())
+        }
+    }
+    out
 }

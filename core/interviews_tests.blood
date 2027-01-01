@@ -77,3 +77,90 @@ test "missed interview creates a FollowUp action to request a new slot" {
     assert t.actions[0].due_at == now_s + 3600
     assert !t.actions[0].done
 }
+
+// US-23 & US-25: Update structured round details and join info
+test "update interview round saves type interviewer join link address and next step" {
+    let t = Tracker.new()
+    let jid = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let iid = t.schedule_interview(InterviewInput {
+        job_id: jid
+        round: "Round 2"
+        starts_at: 1798797600
+        duration_mins: 60u32
+        mode: .Video
+    })
+    assert t.update_interview_round(
+        iid,
+        "System Design",
+        "Vikram",
+        "https://meet.example.com/r2",
+        "MG Road, Bengaluru",
+        "Await feedback"
+    )
+    assert !t.update_interview_round(999u64, "", "", "", "", "")
+
+    let iv = t.interviews[0]
+    assert iv.round_type == "System Design"
+    assert iv.interviewer == "Vikram"
+    assert iv.join_link == "https://meet.example.com/r2"
+    assert iv.link == "https://meet.example.com/r2"
+    assert iv.address == "MG Road, Bengaluru"
+    assert iv.next_step == "Await feedback"
+}
+
+// US-24: Reschedule keeps old time in history and logs calendar-replace reminder
+test "reschedule interview records history updates time and logs reminder" {
+    let t = Tracker.new()
+    let jid = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let old_time = 1798797600
+    let new_time = old_time + 86400
+    let iid = t.schedule_interview(InterviewInput {
+        job_id: jid
+        round: "Tech 1"
+        starts_at: old_time
+        duration_mins: 60u32
+    })
+    assert t.reschedule_interview(iid, new_time, "HR requested", old_time - 3600)
+    assert !t.reschedule_interview(999u64, new_time, "bad", old_time)
+
+    assert t.interviews[0].starts_at == new_time
+    assert t.interviews[0].state == .Scheduled
+    let hist = t.interview_history(iid)
+    assert hist.len() == 1
+    assert hist[0].old_time == old_time
+    assert hist[0].new_time == new_time
+    assert hist[0].reason == "HR requested"
+    let tl = t.timeline_for_job(jid)
+    assert tl.len() == 1 && tl[0].text.contains("calendar")
+}
+
+// US-24: Cancel sets Cancelled, excludes from overlap checks, logs history
+test "cancel interview sets cancelled excludes overlap and records history" {
+    let t = Tracker.new()
+    let jid = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let start = 1798797600
+    let iid = t.schedule_interview(InterviewInput {
+        job_id: jid
+        round: "Tech 1"
+        starts_at: start
+        duration_mins: 60u32
+    })
+    assert t.cancel_interview(iid, "Role paused", start - 7200)
+    assert t.interviews[0].state == .Cancelled
+    assert t.find_overlapping_interviews(start, 60u32).len() == 0
+    let hist = t.interview_history(iid)
+    assert hist.len() == 1 && hist[0].new_time == 0
+}
+
+// US-23: Outcome syncs V2 InterviewState
+test "record interview outcome syncs v2 state" {
+    let t = Tracker.new()
+    let jid = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let id1 = t.schedule_interview(InterviewInput { job_id: jid, round: "R1", starts_at: 10000 })
+    let id2 = t.schedule_interview(InterviewInput { job_id: jid, round: "R2", starts_at: 20000 })
+    assert t.record_interview_outcome(id1, .Passed, "", 13600)
+    assert t.record_interview_outcome(id2, .Missed, "", 23600)
+    assert t.interviews[0].state == .Done
+    assert t.interviews[1].state == .Missed
+}
+
