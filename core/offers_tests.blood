@@ -1,0 +1,24 @@
+namespace callback
+
+// US-29: Upsert offer details and surface upcoming reply deadlines
+test "offers upsert saves updates moves stage to Offer and lists deadlines" {
+    let t = Tracker.new()
+    let j1 = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let j2 = t.quick_add(QuickAddInput { company: "Beacon" }, 1000)?
+
+    let oid1 = t.upsert_offer(j1, "20 LPA", "2 LPA", "Bengaluru", "Hybrid", "2027-02-01", 50000, 1200)
+    let oid2 = t.upsert_offer(j2, "24 LPA", "0 LPA", "Remote", "Remote", "2027-02-15", 10000, 1200)
+    assert oid1 == 1u64 && oid2 == 2u64
+    assert t.jobs[0].stage == .Offer
+    assert t.jobs[1].stage == .Offer
+
+    // Updating existing offer keeps the same id and updates fixed pay
+    let oid1_again = t.upsert_offer(j1, "22 LPA", "2 LPA", "Bengaluru", "Hybrid", "2027-02-01", 50000, 1300)
+    assert oid1_again == oid1
+    assert t.offers.len() == 2
+    assert t.offers[0].fixed_pay == "22 LPA"
+
+    // Only deadlines >= now_s (with reply_by > 0) are returned
+    let upcoming = t.upcoming_offer_deadlines(20000)
+    assert upcoming.len() == 1 && upcoming[0].job_id == j1
+}

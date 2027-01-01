@@ -606,6 +606,62 @@ function searchQuestions(query) {
   })
 }
 
+function offerForJob(jobId) {
+  return (state.tracker.offers || []).find((o) => o.job_id === jobId) || null
+}
+
+function upsertOffer(jobId, fixed_pay, variable_pay, location, work_mode, joining_date, reply_by) {
+  if (!Array.isArray(state.tracker.offers)) state.tracker.offers = []
+  const j = jobById(jobId)
+  if (j) setJobStage(j, 'Offer')
+  const existing = offerForJob(jobId)
+  if (existing) {
+    existing.fixed_pay = fixed_pay
+    existing.variable_pay = variable_pay
+    existing.location = location
+    existing.work_mode = work_mode
+    existing.joining_date = joining_date
+    existing.reply_by = reply_by
+    return existing.id
+  }
+  const oid = state.tracker.next_offer_id++
+  state.tracker.offers.push({ id: oid, job_id: jobId, fixed_pay, variable_pay, location, work_mode, joining_date, reply_by })
+  return oid
+}
+
+function jobHasHistory(jobId) {
+  return (state.tracker.stage_changes || []).some((sc) => sc.job_id === jobId)
+}
+
+function jobReachedStage(job, target) {
+  if (jobStage(job) === target) return true
+  return (state.tracker.stage_changes || []).some((sc) => sc.job_id === job.id && sc.to_stage === target)
+}
+
+function pipelineFunnel() {
+  let applied = 0, screening = 0, interview = 0, offer = 0, jobsWithoutHistory = 0
+  for (const j of state.tracker.jobs) {
+    if (!jobHasHistory(j.id)) jobsWithoutHistory++
+    if (jobReachedStage(j, 'Applied')) applied++
+    if (jobReachedStage(j, 'Screening')) screening++
+    if (jobReachedStage(j, 'Interview')) interview++
+    if (jobReachedStage(j, 'Offer')) offer++
+  }
+  return { applied, screening, interview, offer, jobsWithoutHistory }
+}
+
+function sourceResults() {
+  return SOURCES.map((source) => {
+    const jobs = state.tracker.jobs.filter((j) => (j.source || 'Other') === source)
+    return {
+      source,
+      jobs: jobs.length,
+      interviews: jobs.filter((j) => jobReachedStage(j, 'Interview')).length,
+      offers: jobs.filter((j) => jobReachedStage(j, 'Offer')).length,
+    }
+  })
+}
+
 function findOverlaps(startS, durationMins, excludeId = null) {
   const endS = startS + durationMins * 60
   return state.tracker.interviews.filter((iv) => {
@@ -823,6 +879,107 @@ function renderToday() {
         </div>
       </div>
     ` : ''}
+
+    ${(() => {
+      const offers = state.tracker.offers || []
+      const deadlines = offers.filter((o) => o.reply_by > 0 && o.reply_by >= localDayStartS(now)).sort((a, b) => a.reply_by - b.reply_by)
+      const funnel = pipelineFunnel()
+      const srcRows = sourceResults()
+      return `
+        ${deadlines.length > 0 ? `
+          <div class="section-title overdue">Offer deadlines (${deadlines.length})</div>
+          ${deadlines.map((o) => `
+            <div class="card card-warn">
+              <div class="row between">
+                <div class="grow">
+                  <p class="item-title">Offer reply due · ${escapeHtml(displayName(jobById(o.job_id)))}</p>
+                  <p class="item-time">Reply by ${escapeHtml(localDateKey(o.reply_by))}${o.fixed_pay ? ` · ${escapeHtml(o.fixed_pay)}` : ''}</p>
+                </div>
+                <button class="btn btn-sm" type="button" data-open-job="${o.job_id}">Open</button>
+              </div>
+            </div>
+          `).join('')}
+        ` : ''}
+
+        <div class="card">
+          <details ${offers.length > 0 ? 'open' : ''}>
+            <summary>Insights &amp; offer comparison</summary>
+            <div style="display:flex;flex-direction:column;gap:12px;padding-top:8px">
+              <div>
+                <div class="section-title" style="margin:0 0 6px">Funnel</div>
+                <div class="stats-grid">
+                  <div class="stat-box"><div class="stat-num">${funnel.applied}</div><div class="stat-lbl">Applied</div></div>
+                  <div class="stat-box"><div class="stat-num">${funnel.screening}</div><div class="stat-lbl">Screening</div></div>
+                  <div class="stat-box"><div class="stat-num">${funnel.interview}</div><div class="stat-lbl">Interview</div></div>
+                  <div class="stat-box"><div class="stat-num">${funnel.offer}</div><div class="stat-lbl">Offer</div></div>
+                </div>
+                ${funnel.jobsWithoutHistory > 0 ? `<p class="item-sub" style="margin-top:4px">${funnel.jobsWithoutHistory} job${funnel.jobsWithoutHistory === 1 ? '' : 's'} have no stage history yet (pre-V2).</p>` : ''}
+              </div>
+
+              <div>
+                <div class="section-title" style="margin:0 0 6px">By source</div>
+                <div style="overflow-x:auto">
+                  <table style="width:100%;border-collapse:collapse;font-size:13px">
+                    <thead>
+                      <tr style="text-align:left;border-bottom:1px solid var(--border)">
+                        <th style="padding:4px 6px">Source</th>
+                        <th style="padding:4px 6px">Jobs</th>
+                        <th style="padding:4px 6px">Interviews</th>
+                        <th style="padding:4px 6px">Offers</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      ${srcRows.map((r) => `
+                        <tr style="border-bottom:1px solid var(--border)">
+                          <td style="padding:4px 6px">${escapeHtml(r.source)}</td>
+                          <td style="padding:4px 6px">${r.jobs}</td>
+                          <td style="padding:4px 6px">${r.interviews}</td>
+                          <td style="padding:4px 6px">${r.offers}</td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              ${offers.length > 0 ? `
+                <div>
+                  <div class="section-title" style="margin:0 0 6px">Compare offers (${offers.length})</div>
+                  <div style="overflow-x:auto">
+                    <table style="width:100%;border-collapse:collapse;font-size:13px;min-width:440px">
+                      <thead>
+                        <tr style="text-align:left;border-bottom:1px solid var(--border)">
+                          <th style="padding:4px 6px">Company</th>
+                          <th style="padding:4px 6px">Fixed</th>
+                          <th style="padding:4px 6px">Variable</th>
+                          <th style="padding:4px 6px">Location</th>
+                          <th style="padding:4px 6px">Mode</th>
+                          <th style="padding:4px 6px">Joining</th>
+                          <th style="padding:4px 6px">Reply by</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        ${offers.map((o) => `
+                          <tr style="border-bottom:1px solid var(--border)">
+                            <td style="padding:4px 6px"><strong>${escapeHtml(displayName(jobById(o.job_id)))}</strong></td>
+                            <td style="padding:4px 6px">${escapeHtml(o.fixed_pay || '—')}</td>
+                            <td style="padding:4px 6px">${escapeHtml(o.variable_pay || '—')}</td>
+                            <td style="padding:4px 6px">${escapeHtml(o.location || '—')}</td>
+                            <td style="padding:4px 6px">${escapeHtml(o.work_mode || '—')}</td>
+                            <td style="padding:4px 6px">${escapeHtml(o.joining_date || '—')}</td>
+                            <td style="padding:4px 6px">${o.reply_by > 0 ? escapeHtml(localDateKey(o.reply_by)) : '—'}</td>
+                          </tr>
+                        `).join('')}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              ` : ''}
+            </div>
+          </details>
+        </div>
+      `
+    })()}
   `
 }
 
@@ -1236,6 +1393,41 @@ function renderDetail() {
         </div>
       </details>
     </div>
+
+    ${(() => {
+      const off = offerForJob(j.id)
+      const replyDate = off && off.reply_by > 0 ? localDateKey(off.reply_by) : ''
+      const mode = off?.work_mode || 'Hybrid'
+      return `
+        <div class="card">
+          <details ${off ? 'open' : ''}>
+            <summary>Offer details${off ? ` (${escapeHtml(off.fixed_pay || 'saved')})` : ''}</summary>
+            <div style="display:flex;flex-direction:column;gap:10px;padding-top:8px">
+              <div class="grid-2">
+                <div class="field"><label for="off-fixed">Fixed pay</label><input id="off-fixed" type="text" placeholder="e.g. 22 LPA" value="${escapeHtml(off?.fixed_pay || '')}"></div>
+                <div class="field"><label for="off-var">Variable pay</label><input id="off-var" type="text" placeholder="e.g. 2 LPA" value="${escapeHtml(off?.variable_pay || '')}"></div>
+              </div>
+              <div class="grid-2">
+                <div class="field"><label for="off-loc">Location</label><input id="off-loc" type="text" placeholder="Bengaluru" value="${escapeHtml(off?.location || '')}"></div>
+                <div class="field">
+                  <label for="off-mode">Work mode</label>
+                  <select id="off-mode">
+                    <option ${mode === 'Remote' ? 'selected' : ''}>Remote</option>
+                    <option ${mode === 'Hybrid' ? 'selected' : ''}>Hybrid</option>
+                    <option ${mode === 'Onsite' ? 'selected' : ''}>Onsite</option>
+                  </select>
+                </div>
+              </div>
+              <div class="grid-2">
+                <div class="field"><label for="off-join">Joining date</label><input id="off-join" type="date" value="${escapeHtml(off?.joining_date || '')}"></div>
+                <div class="field"><label for="off-reply">Reply by</label><input id="off-reply" type="date" value="${escapeHtml(replyDate)}"></div>
+              </div>
+              <button class="btn btn-primary btn-sm" type="button" id="btn-save-offer">Save Offer</button>
+            </div>
+          </details>
+        </div>
+      `
+    })()}
 
     <div class="card">
       <div class="section-title" style="margin:0">Quick replies</div>
@@ -1831,6 +2023,21 @@ function wireView() {
     showToast(`Found: ${parts.join(' · ')}`)
   })
 
+  document.getElementById('btn-save-offer')?.addEventListener('click', () => {
+    const fixed_pay = (document.getElementById('off-fixed')?.value || '').trim()
+    const variable_pay = (document.getElementById('off-var')?.value || '').trim()
+    const location = (document.getElementById('off-loc')?.value || '').trim()
+    const work_mode = document.getElementById('off-mode')?.value || 'Hybrid'
+    const joining_date = (document.getElementById('off-join')?.value || '').trim()
+    const replyRaw = (document.getElementById('off-reply')?.value || '').trim()
+    const reply_by = replyRaw ? (combineLocalDateTime(replyRaw, '18:00') || 0) : 0
+    upsertOffer(state.selectedJobId, fixed_pay, variable_pay, location, work_mode, joining_date, reply_by)
+    if (saveState()) {
+      render()
+      showToast('Offer saved')
+    }
+  })
+
   document.getElementById('btn-del-req')?.addEventListener('click', () => {
     state.confirmDeleteId = state.selectedJobId
     render()
@@ -1848,6 +2055,9 @@ function wireView() {
     state.tracker.events = state.tracker.events.filter((e) => e.job_id !== jid)
     state.tracker.actions = state.tracker.actions.filter((a) => a.job_id !== jid)
     state.tracker.interviews = state.tracker.interviews.filter((iv) => iv.job_id !== jid)
+    state.tracker.stage_changes = (state.tracker.stage_changes || []).filter((sc) => sc.job_id !== jid)
+    state.tracker.questions = (state.tracker.questions || []).filter((q) => q.job_id !== jid)
+    state.tracker.offers = (state.tracker.offers || []).filter((o) => o.job_id !== jid)
     state.confirmDeleteId = null
     saveState()
     go('jobs')
