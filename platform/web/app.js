@@ -59,6 +59,8 @@ const state = {
   confirmDeleteId: null,
   theme: localStorage.getItem(THEME_KEY) || 'system',
   parsedSuggestion: null,
+  qSearch: '',
+  suggestedFollowup: null,
 }
 
 function emptyProfile() {
@@ -591,6 +593,19 @@ function cancelInterview(iv, reason = '', atS = nowS()) {
   return true
 }
 
+function searchQuestions(query) {
+  const needle = String(query || '').trim().toLowerCase()
+  const list = state.tracker.questions || []
+  if (!needle) return list
+  return list.filter((q) => {
+    const comp = (jobById(q.job_id)?.company || '').toLowerCase()
+    return (q.topic || '').toLowerCase().includes(needle)
+      || (q.question || '').toLowerCase().includes(needle)
+      || (q.answer || '').toLowerCase().includes(needle)
+      || comp.includes(needle)
+  })
+}
+
 function findOverlaps(startS, durationMins, excludeId = null) {
   const endS = startS + durationMins * 60
   return state.tracker.interviews.filter((iv) => {
@@ -652,6 +667,7 @@ function go(screen, jobId = null) {
   state.dupMatches = null
   state.pendingAdd = null
   state.parsedSuggestion = null
+  state.suggestedFollowup = null
   render()
   window.scrollTo({ top: 0 })
 }
@@ -830,6 +846,8 @@ function renderJobs() {
   }).sort((a, b) => (b.created_at || 0) - (a.created_at || 0))
 
   const chip = (id, label) => `<button class="chip ${state.filterStatus === id ? 'active' : ''}" type="button" data-filter="${id}">${label}</button>`
+  const allQuestions = state.tracker.questions || []
+  const matchedQs = searchQuestions(state.qSearch)
 
   return `
     <div class="field">
@@ -840,6 +858,30 @@ function renderJobs() {
       ${chip('Missing', 'Needs action')}
       ${chip('Quiet', 'Gone quiet')}
       ${STAGES.map((s) => chip(s, stageLabel(s))).join('')}
+    </div>
+    <div class="card">
+      <details ${state.qSearch ? 'open' : ''}>
+        <summary>Question bank (${allQuestions.length})</summary>
+        <div style="display:flex;flex-direction:column;gap:8px;padding-top:8px">
+          <div class="field">
+            <input id="qbank-search" type="search" placeholder="Search topic, question, or company..." value="${escapeHtml(state.qSearch)}" aria-label="Search question bank">
+          </div>
+          ${matchedQs.length === 0
+            ? `<p class="item-sub">${allQuestions.length === 0 ? 'Log interview questions inside any job round to build your bank.' : 'No matching questions.'}</p>`
+            : matchedQs.slice(0, 15).map((item) => `
+              <div style="border-top:1px solid var(--border);padding-top:6px">
+                <div class="row between">
+                  <strong>${escapeHtml(item.topic || 'General')}</strong>
+                  <span class="item-time">${escapeHtml(displayName(jobById(item.job_id)))}</span>
+                </div>
+                <div class="item-sub" style="color:var(--text)">${escapeHtml(item.question)}</div>
+                ${item.answer ? `<div class="item-sub">Answer: ${escapeHtml(item.answer)}</div>` : ''}
+                ${item.to_study ? '<span class="badge badge-missing">To study</span>' : ''}
+              </div>
+            `).join('')
+          }
+        </div>
+      </details>
     </div>
     ${filtered.length === 0 ? `
       <div class="card empty">
@@ -993,9 +1035,13 @@ function renderDetail() {
     </div>
 
     <div class="card">
-      <details ${j.job_link || j.description || j.stated_ctc || j.stated_notice ? 'open' : ''}>
+      <details ${j.job_link || j.description || j.resume_name || j.stated_ctc || j.stated_notice ? 'open' : ''}>
         <summary>Job details &amp; what I told HR</summary>
         <div style="display:flex;flex-direction:column;gap:10px;padding-top:8px">
+          <div class="field">
+            <label for="detail-resume-name">Resume sent</label>
+            <input id="detail-resume-name" type="text" placeholder="e.g. Anshul_Backend_v3.pdf" value="${escapeHtml(j.resume_name || '')}">
+          </div>
           <div class="field">
             <label for="detail-job-link">Job link</label>
             <input id="detail-job-link" type="url" placeholder="https://..." value="${escapeHtml(j.job_link || '')}">
@@ -1050,6 +1096,16 @@ function renderDetail() {
 
     <div class="card">
       <div class="section-title" style="margin:0">Interviews (${interviews.length})</div>
+      ${state.suggestedFollowup && state.suggestedFollowup.jobId === j.id ? `
+        <div class="card card-warn" style="margin:4px 0">
+          <strong>Send thank-you / follow-up tomorrow?</strong>
+          <p class="item-sub" style="color:inherit">After ${escapeHtml(state.suggestedFollowup.round)} · Due ${escapeHtml(fmtLocal(state.suggestedFollowup.dueAt))}</p>
+          <div class="grid-2">
+            <button class="btn btn-primary btn-sm" type="button" id="btn-accept-followup">Add reminder</button>
+            <button class="btn btn-sm" type="button" id="btn-dismiss-followup">Dismiss</button>
+          </div>
+        </div>
+      ` : ''}
       ${interviews.map((iv) => {
         const checks = state.prep[iv.id] || []
         const doneCount = checks.filter(Boolean).length
@@ -1057,6 +1113,7 @@ function renderDetail() {
         const joinUrl = safeHttpUrl(iv.join_link || iv.link)
         const dirUrl = directionsHref(iv.address)
         const hist = (state.tracker.interview_changes || []).filter((hc) => hc.interview_id === iv.id).sort((a, b) => b.time - a.time)
+        const ivQs = (state.tracker.questions || []).filter((qq) => qq.interview_id === iv.id)
         const badgeCls = ivSt === 'Cancelled' ? 'badge-overdue' : iv.result === 'Passed' ? 'badge-Offer' : iv.result === 'Missed' || iv.result === 'Rejected' ? 'badge-overdue' : 'badge-Interview'
         const badgeTxt = ivSt === 'Cancelled' ? 'Cancelled' : iv.result
         return `
@@ -1107,6 +1164,26 @@ function renderDetail() {
                 </div>
               </details>
             ` : ''}
+            <details>
+              <summary>Questions asked (${ivQs.length})</summary>
+              <div style="display:flex;flex-direction:column;gap:8px;padding-top:6px">
+                ${ivQs.map((qq) => `
+                  <div style="border-top:1px solid var(--border);padding-top:6px">
+                    <div class="row between">
+                      <strong>${escapeHtml(qq.topic || 'General')}</strong>
+                      ${qq.to_study ? '<span class="badge badge-missing">To study</span>' : ''}
+                    </div>
+                    <div class="item-sub" style="color:var(--text)">${escapeHtml(qq.question)}</div>
+                    ${qq.answer ? `<div class="item-sub">Answer: ${escapeHtml(qq.answer)}</div>` : ''}
+                  </div>
+                `).join('')}
+                <div class="field"><label>Topic</label><input type="text" id="q-topic-${iv.id}" placeholder="e.g. Databases"></div>
+                <div class="field"><label>Question</label><input type="text" id="q-text-${iv.id}" placeholder="What were you asked?"></div>
+                <div class="field"><label>How I answered</label><textarea id="q-ans-${iv.id}" placeholder="Notes or follow-up study points..."></textarea></div>
+                <label class="check-row"><input type="checkbox" id="q-study-${iv.id}"><span>Need to study this</span></label>
+                <button class="btn btn-primary btn-sm" type="button" data-add-q="${iv.id}">Save Question</button>
+              </div>
+            </details>
             <details>
               <summary>Prep checklist (${doneCount}/${PREP_ITEMS.length})</summary>
               ${PREP_ITEMS.map((item, idx) => `
@@ -1448,6 +1525,19 @@ function wireView() {
       }
     })
   }
+  const qbankEl = document.getElementById('qbank-search')
+  if (qbankEl) {
+    qbankEl.addEventListener('input', () => {
+      const pos = qbankEl.selectionStart
+      state.qSearch = qbankEl.value
+      render()
+      const next = document.getElementById('qbank-search')
+      if (next) {
+        next.focus()
+        next.setSelectionRange(pos, pos)
+      }
+    })
+  }
   document.querySelectorAll('[data-filter]').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.filterStatus = btn.dataset.filter
@@ -1507,6 +1597,7 @@ function wireView() {
   document.getElementById('btn-save-job-details')?.addEventListener('click', () => {
     const j = jobById(state.selectedJobId)
     if (!j) return
+    j.resume_name = (document.getElementById('detail-resume-name')?.value || '').trim()
     j.job_link = (document.getElementById('detail-job-link')?.value || '').trim()
     j.description = (document.getElementById('detail-job-desc')?.value || '').trim()
     j.stated_ctc = (document.getElementById('detail-stated-ctc')?.value || '').trim()
@@ -1595,10 +1686,56 @@ function wireView() {
       state.tracker.events.push({ id: state.tracker.next_event_id++, job_id: iv.job_id, kind: 'Note', time: now, text: `Interview ${iv.round}: ${result}` })
       if (result === 'Missed') {
         state.tracker.actions.push({ id: state.tracker.next_action_id++, job_id: iv.job_id, kind: 'FollowUp', due_at: now + 3600, done: false })
+        state.suggestedFollowup = null
+      } else {
+        state.suggestedFollowup = { jobId: iv.job_id, round: iv.round, dueAt: now + 86400 }
       }
       saveState()
       render()
       showToast(result === 'Missed' ? 'Marked Missed — follow-up added' : `Marked ${result}`)
+    })
+  })
+
+  document.getElementById('btn-accept-followup')?.addEventListener('click', () => {
+    const sug = state.suggestedFollowup
+    if (!sug) return
+    state.tracker.actions.push({ id: state.tracker.next_action_id++, job_id: sug.jobId, kind: 'FollowUp', due_at: sug.dueAt, done: false })
+    state.suggestedFollowup = null
+    saveState()
+    render()
+    showToast('Follow-up reminder added')
+  })
+  document.getElementById('btn-dismiss-followup')?.addEventListener('click', () => {
+    state.suggestedFollowup = null
+    render()
+  })
+
+  document.querySelectorAll('[data-add-q]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const ivId = Number(btn.dataset.addQ)
+      const iv = state.tracker.interviews.find((x) => x.id === ivId)
+      if (!iv) return
+      const topic = (document.getElementById(`q-topic-${ivId}`)?.value || '').trim()
+      const question = (document.getElementById(`q-text-${ivId}`)?.value || '').trim()
+      const answer = (document.getElementById(`q-ans-${ivId}`)?.value || '').trim()
+      const to_study = !!document.getElementById(`q-study-${ivId}`)?.checked
+      if (!question) {
+        showToast('Enter the question first')
+        return
+      }
+      if (!Array.isArray(state.tracker.questions)) state.tracker.questions = []
+      state.tracker.questions.push({
+        id: state.tracker.next_question_id++,
+        interview_id: ivId,
+        job_id: iv.job_id,
+        topic,
+        question,
+        answer,
+        to_study,
+      })
+      saveState()
+      render()
+      showToast('Question saved to bank')
     })
   })
 

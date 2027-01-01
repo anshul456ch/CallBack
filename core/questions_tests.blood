@@ -1,0 +1,62 @@
+namespace callback
+
+// US-21: Record resume version sent for a job
+test "questions set job resume saves resume name on target job" {
+    let t = Tracker.new()
+    let j1 = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let j2 = t.quick_add(QuickAddInput { company: "Beacon" }, 1000)?
+
+    assert t.set_job_resume(j1, "Anshul_Backend_v3.pdf")
+    assert !t.set_job_resume(999u64, "nope.pdf")
+    assert t.jobs[0].resume_name == "Anshul_Backend_v3.pdf"
+    assert t.jobs[1].resume_name == ""
+}
+
+// US-26 & US-27: Save interview questions and search by topic, text, or company
+test "questions add and search matches topic question and company" {
+    let t = Tracker.new()
+    let j1 = t.quick_add(QuickAddInput { company: "Acme Corp" }, 1000)?
+    let j2 = t.quick_add(QuickAddInput { company: "Beacon Labs" }, 1000)?
+    let iv1 = t.schedule_interview(InterviewInput { job_id: j1, round: "R1", starts_at: 2000 })
+    let iv2 = t.schedule_interview(InterviewInput { job_id: j2, round: "R1", starts_at: 3000 })
+
+    let q1 = t.add_question(iv1, j1, "Databases", "Explain indexing", "Used B-tree example", true)
+    let q2 = t.add_question(iv2, j2, "System Design", "Design rate limiter", "Token bucket", false)
+    assert q1 == 1u64 && q2 == 2u64
+
+    // Match by topic (case-insensitive)
+    let by_topic = t.search_questions("databases")
+    assert by_topic.len() == 1 && by_topic[0].id == q1
+
+    // Match by question text
+    let by_text = t.search_questions("rate limiter")
+    assert by_text.len() == 1 && by_text[0].id == q2
+
+    // Match by company name
+    let by_company = t.search_questions("acme")
+    assert by_company.len() == 1 && by_company[0].id == q1
+
+    // Empty query returns all
+    assert t.search_questions("").len() == 2
+}
+
+// US-28: Suggest follow-up after completed round and accept it
+test "questions suggest followup after completed round and accept creates action" {
+    let t = Tracker.new()
+    let j1 = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let iv1 = t.schedule_interview(InterviewInput { job_id: j1, round: "R1", starts_at: 5000 })
+
+    // Pending interview gives 0 (no suggestion)
+    assert t.suggest_followup_due(iv1, 6000) == 0
+
+    // Passed/Done interview suggests now + 24h
+    assert t.record_interview_outcome(iv1, .Passed, "", 6000)
+    let suggested = t.suggest_followup_due(iv1, 6000)
+    assert suggested == 6000 + 86400
+
+    let aid = t.accept_followup(j1, suggested)
+    assert aid == 1u64
+    assert t.actions.len() == 1
+    assert t.actions[0].kind == .FollowUp
+    assert t.actions[0].due_at == suggested
+}
