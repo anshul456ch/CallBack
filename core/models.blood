@@ -17,6 +17,21 @@ pub enum JobStatus {
     Closed
 }
 
+/// V2 pipeline stages (US-18). `Closed` stays marked Closed during migration
+/// until the user picks Rejected, Withdrawn, or NoResponse.
+@derive(Eq, Show, Copy, std.Json)
+pub enum JobStage {
+    Saved
+    Applied
+    Screening
+    Interview
+    Offer
+    Rejected
+    Withdrawn
+    NoResponse
+    Closed
+}
+
 @derive(Eq, Show, Copy, std.Json)
 pub enum ActionType {
     CallBack
@@ -49,6 +64,15 @@ pub enum InterviewResult {
     Missed
 }
 
+/// V2 interview lifecycle state (US-23 / US-24).
+@derive(Eq, Show, Copy, std.Json)
+pub enum InterviewState {
+    Scheduled
+    Done
+    Missed
+    Cancelled
+}
+
 @derive(Eq, Show, Copy)
 pub enum DuplicateReason {
     SamePhone
@@ -70,6 +94,13 @@ pub struct Job {
     location: str
     status: JobStatus
     created_at: i64
+    // V2 fields (schema v3, defaulted for v1/v2 backward compatibility)
+    stage: JobStage = .Screening
+    job_link: str = ""
+    description: str = ""
+    resume_name: str = ""
+    stated_ctc: str = ""
+    stated_notice: str = ""
 }
 
 @derive(Eq, std.Json)
@@ -110,6 +141,63 @@ pub struct Interview {
     link: str
     contact: str
     result: InterviewResult
+    // V2 fields (schema v3)
+    round_type: str = ""
+    interviewer: str = ""
+    state: InterviewState = .Scheduled
+    join_link: str = ""
+    address: str = ""
+    next_step: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct StageChange {
+    id: u64
+    job_id: u64
+    from_stage: JobStage
+    to_stage: JobStage
+    time: i64
+}
+
+@derive(Eq, std.Json)
+pub struct Profile {
+    current_ctc: str = ""
+    expected_ctc: str = ""
+    notice_period: str = ""
+    last_working_day: str = ""
+}
+
+@derive(Eq, std.Json)
+pub struct InterviewChange {
+    id: u64
+    interview_id: u64
+    old_time: i64
+    new_time: i64
+    reason: str = ""
+    time: i64
+}
+
+@derive(Eq, std.Json)
+pub struct Question {
+    id: u64
+    interview_id: u64 = 0u64
+    job_id: u64
+    topic: str = ""
+    question: str = ""
+    answer: str = ""
+    to_study: bool = false
+}
+
+@derive(Eq, std.Json)
+pub struct Offer {
+    id: u64
+    job_id: u64
+    fixed_pay: str = ""
+    variable_pay: str = ""
+    location: str = ""
+    work_mode: str = ""
+    joining_date: str = ""
+    reply_by: i64 = 0
 }
 
 pub struct InterviewInput {
@@ -145,9 +233,20 @@ pub struct Tracker {
     next_event_id: u64 = 1u64
     next_action_id: u64 = 1u64
     next_interview_id: u64 = 1u64
+    next_stage_change_id: u64 = 1u64
+    next_interview_change_id: u64 = 1u64
+    next_question_id: u64 = 1u64
+    next_offer_id: u64 = 1u64
     jobs: Vec<Job> = Vec.new<Job>()
     contacts: Vec<Contact> = Vec.new<Contact>()
     events: Vec<Event> = Vec.new<Event>()
     actions: Vec<Action> = Vec.new<Action>()
     interviews: Vec<Interview> = Vec.new<Interview>()
+    // V2 records (schema v3)
+    stage_changes: Vec<StageChange> = Vec.new<StageChange>()
+    interview_changes: Vec<InterviewChange> = Vec.new<InterviewChange>()
+    questions: Vec<Question> = Vec.new<Question>()
+    offers: Vec<Offer> = Vec.new<Offer>()
+    profile: Profile = Profile {}
+    quiet_days: u32 = 7u32
 }

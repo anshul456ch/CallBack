@@ -1,0 +1,65 @@
+namespace callback
+
+// M1 V2: Explicit migration from old V1/V2 statuses to V2 JobStage
+test "maps V1 JobStatus values explicitly to V2 JobStage" {
+    assert migrate_status_to_stage(.Called) == .Screening
+    assert migrate_status_to_stage(.Applied) == .Applied
+    assert migrate_status_to_stage(.Interview) == .Interview
+    assert migrate_status_to_stage(.Offer) == .Offer
+    assert migrate_status_to_stage(.Closed) == .Closed
+}
+
+// M1 V2: v2 snapshot with interviews migrates cleanly to v3 without losing data
+test "migrates v2 backup with interviews to v3 preserving all data" {
+    let v2 = "{\"schema_version\":2,\"last_backup_at\":1798710000,\"tracker\":{\"next_job_id\":3,\"next_contact_id\":2,\"next_event_id\":2,\"next_action_id\":2,\"next_interview_id\":2,\"jobs\":[{\"id\":1,\"company\":\"Acme\",\"role\":\"Backend\",\"source\":\"Naukri\",\"salary\":\"20 LPA\",\"location\":\"BLR\",\"status\":\"Called\",\"created_at\":1798700000},{\"id\":2,\"company\":\"Beacon\",\"role\":\"SDE\",\"source\":\"LinkedIn\",\"salary\":\"25 LPA\",\"location\":\"HYD\",\"status\":\"Closed\",\"created_at\":1798700100}],\"contacts\":[{\"id\":1,\"job_id\":1,\"name\":\"Priya\",\"phone\":\"9876543210\",\"email\":\"\"}],\"events\":[{\"id\":1,\"job_id\":1,\"kind\":\"Call\",\"time\":1798700500,\"text\":\"Intro\"}],\"actions\":[{\"id\":1,\"job_id\":1,\"kind\":\"CallBack\",\"due_at\":1798703600,\"done\":false}],\"interviews\":[{\"id\":1,\"job_id\":1,\"round\":\"R1\",\"starts_at\":1798715000,\"duration_mins\":60,\"mode\":\"Video\",\"link\":\"https://meet.example/r1\",\"contact\":\"Priya\",\"result\":\"Pending\"}]}}"
+    let loaded = decode_snapshot(v2)?
+    assert loaded.schema_version == 3u32
+    assert loaded.last_backup_at == 1798710000
+    assert loaded.tracker.jobs.len() == 2
+    assert loaded.tracker.jobs[0].stage == .Screening
+    assert loaded.tracker.jobs[1].stage == .Closed
+    assert loaded.tracker.interviews.len() == 1
+    assert loaded.tracker.interviews[0].join_link == "https://meet.example/r1"
+    assert loaded.tracker.interviews[0].state == .Scheduled
+    assert loaded.tracker.quiet_days == 7u32
+    assert loaded.tracker.contacts.len() == 1
+    assert loaded.tracker.events.len() == 1
+    assert loaded.tracker.actions.len() == 1
+}
+
+// M1 V2: v3 round-trip preserves new V2 records (profile, stage_changes, interview_changes, questions, offers)
+test "v3 snapshot round trip preserves all V2 records identically" {
+    let t = Tracker.new()
+    let jid = t.quick_add(QuickAddInput { company: "Delta Co", role: "Lead" }, 1798700000)?
+    t.profile = Profile {
+        current_ctc: "18 LPA"
+        expected_ctc: "28 LPA"
+        notice_period: "30 days"
+        last_working_day: "2027-01-31"
+    }
+    t.stage_changes.push(StageChange { id: 1u64, job_id: jid, from_stage: .Saved, to_stage: .Applied, time: 1798700100 })
+    t.interview_changes.push(InterviewChange { id: 1u64, interview_id: 1u64, old_time: 1000, new_time: 2000, reason: "HR moved", time: 1500 })
+    t.questions.push(Question { id: 1u64, interview_id: 1u64, job_id: jid, topic: "DB", question: "Explain MVCC", answer: "Snapshot isolation", to_study: true })
+    t.offers.push(Offer { id: 1u64, job_id: jid, fixed_pay: "24 LPA", variable_pay: "4 LPA", location: "BLR", work_mode: "Hybrid", joining_date: "2027-02-15", reply_by: 1799000000 })
+    t.quiet_days = 10u32
+
+    let json = encode_snapshot(t, 1798720000)
+    let loaded = decode_snapshot(json)?
+    assert loaded.schema_version == 3u32
+    assert loaded.tracker.profile == t.profile
+    assert loaded.tracker.stage_changes.len() == 1
+    assert loaded.tracker.interview_changes.len() == 1
+    assert loaded.tracker.questions.len() == 1 && loaded.tracker.questions[0].topic == "DB"
+    assert loaded.tracker.offers.len() == 1 && loaded.tracker.offers[0].fixed_pay == "24 LPA"
+    assert loaded.tracker.quiet_days == 10u32
+}
+
+// M1 V2: unsupported future v4 rejected atomically
+test "future v4 schema version is rejected without changing existing data" {
+    let existing = sample_tracker()
+    let before = encode_snapshot(existing, 1000)
+    let future = "{\"schema_version\":4,\"last_backup_at\":1000,\"tracker\":{\"jobs\":[]}}"
+    let res = try import_backup(mut existing, future)
+    assert res.is_err()
+    assert encode_snapshot(existing, 1000) == before
+}
