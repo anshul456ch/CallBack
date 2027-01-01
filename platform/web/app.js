@@ -1,11 +1,13 @@
 // CallBack · Offline Job Tracker (iPhone-first PWA shell)
-// Keeps 100% backward compatibility with Blood schema v1/v2 snapshots in localStorage.
+// Keeps 100% backward compatibility with Blood schema v1/v2/v3 snapshots in localStorage.
 // Zero backend, zero paid APIs, zero tracking.
 
 const STORAGE_KEY = 'callback.m3.tracker.v1'
 const PREP_KEY = 'callback.prep.v1'
 const THEME_KEY = 'callback.theme.v1'
-const SCHEMA_VERSION = 2
+const PRE_V3_BACKUP_KEY = 'callback.backup.pre-v3'
+const SCHEMA_VERSION = 3
+const STORAGE_LIMIT_BYTES = 5 * 1024 * 1024
 const SEVEN_DAYS_S = 604800
 
 const STATUSES = ['Called', 'Applied', 'Interview', 'Offer', 'Closed']
@@ -46,6 +48,15 @@ const state = {
   parsedSuggestion: null,
 }
 
+function emptyProfile() {
+  return {
+    current_ctc: '',
+    expected_ctc: '',
+    notice_period: '',
+    last_working_day: '',
+  }
+}
+
 function emptyTracker() {
   return {
     next_job_id: 1,
@@ -53,11 +64,21 @@ function emptyTracker() {
     next_event_id: 1,
     next_action_id: 1,
     next_interview_id: 1,
+    next_stage_change_id: 1,
+    next_interview_change_id: 1,
+    next_question_id: 1,
+    next_offer_id: 1,
     jobs: [],
     contacts: [],
     events: [],
     actions: [],
     interviews: [],
+    stage_changes: [],
+    interview_changes: [],
+    questions: [],
+    offers: [],
+    profile: emptyProfile(),
+    quiet_days: 7,
   }
 }
 
@@ -207,7 +228,30 @@ function downloadFile(filename, content, mime) {
   setTimeout(() => URL.revokeObjectURL(url), 1500)
 }
 
-// ── Schema v1 -> v2 migration & safe storage ──────────────────────────────────
+// ── Schema v1/v2 -> v3 migration & safe storage ──────────────────────────────
+function migrateStatusToStage(status) {
+  if (status === 'Called') return 'Screening'
+  if (status === 'Applied') return 'Applied'
+  if (status === 'Interview') return 'Interview'
+  if (status === 'Offer') return 'Offer'
+  if (status === 'Closed') return 'Closed'
+  return 'Screening'
+}
+
+function migrateResultToState(result) {
+  if (result === 'Pending') return 'Scheduled'
+  if (result === 'Passed' || result === 'Rejected') return 'Done'
+  if (result === 'Missed') return 'Missed'
+  return 'Scheduled'
+}
+
+function maxNextId(list, given) {
+  const n = Number(given)
+  const items = Array.isArray(list) ? list : []
+  const computed = Math.max(1, ...items.map((x) => (Number(x?.id) || 0) + 1), 1)
+  return Number.isFinite(n) && n >= computed ? n : computed
+}
+
 function migrateSnapshot(parsed) {
   if (!parsed || typeof parsed !== 'object') throw new Error('Invalid backup object')
   const v = Number(parsed.schema_version)
@@ -218,19 +262,65 @@ function migrateSnapshot(parsed) {
   if (!t || typeof t !== 'object' || !Array.isArray(t.jobs)) {
     throw new Error('Backup is missing tracker jobs')
   }
+
+  const jobs = t.jobs.map((j) => ({
+    ...j,
+    stage: j.stage || migrateStatusToStage(j.status),
+    job_link: j.job_link || '',
+    description: j.description || '',
+    resume_name: j.resume_name || '',
+    stated_ctc: j.stated_ctc || '',
+    stated_notice: j.stated_notice || '',
+  }))
+  const contacts = Array.isArray(t.contacts) ? t.contacts : []
+  const events = Array.isArray(t.events) ? t.events : []
+  const actions = Array.isArray(t.actions) ? t.actions : []
+  const interviews = (Array.isArray(t.interviews) ? t.interviews : []).map((iv) => ({
+    ...iv,
+    round_type: iv.round_type || '',
+    interviewer: iv.interviewer || '',
+    state: iv.state || migrateResultToState(iv.result),
+    join_link: iv.join_link || iv.link || '',
+    address: iv.address || '',
+    next_step: iv.next_step || '',
+  }))
+  const stage_changes = Array.isArray(t.stage_changes) ? t.stage_changes : []
+  const interview_changes = Array.isArray(t.interview_changes) ? t.interview_changes : []
+  const questions = Array.isArray(t.questions) ? t.questions : []
+  const offers = Array.isArray(t.offers) ? t.offers : []
+  const p = t.profile && typeof t.profile === 'object' ? t.profile : {}
+  const profile = {
+    current_ctc: p.current_ctc || '',
+    expected_ctc: p.expected_ctc || '',
+    notice_period: p.notice_period || '',
+    last_working_day: p.last_working_day || '',
+  }
+  const quiet_days = Number(t.quiet_days) > 0 ? Number(t.quiet_days) : 7
+
   const migrated = {
-    next_job_id: Number(t.next_job_id) || Math.max(1, ...t.jobs.map((j) => Number(j.id) + 1), 1),
-    next_contact_id: Number(t.next_contact_id) || Math.max(1, ...(t.contacts || []).map((c) => Number(c.id) + 1), 1),
-    next_event_id: Number(t.next_event_id) || Math.max(1, ...(t.events || []).map((e) => Number(e.id) + 1), 1),
-    next_action_id: Number(t.next_action_id) || Math.max(1, ...(t.actions || []).map((a) => Number(a.id) + 1), 1),
-    next_interview_id: Number(t.next_interview_id) || Math.max(1, ...(t.interviews || []).map((iv) => Number(iv.id) + 1), 1),
-    jobs: Array.isArray(t.jobs) ? t.jobs : [],
-    contacts: Array.isArray(t.contacts) ? t.contacts : [],
-    events: Array.isArray(t.events) ? t.events : [],
-    actions: Array.isArray(t.actions) ? t.actions : [],
-    interviews: Array.isArray(t.interviews) ? t.interviews : [],
+    next_job_id: maxNextId(jobs, t.next_job_id),
+    next_contact_id: maxNextId(contacts, t.next_contact_id),
+    next_event_id: maxNextId(events, t.next_event_id),
+    next_action_id: maxNextId(actions, t.next_action_id),
+    next_interview_id: maxNextId(interviews, t.next_interview_id),
+    next_stage_change_id: maxNextId(stage_changes, t.next_stage_change_id),
+    next_interview_change_id: maxNextId(interview_changes, t.next_interview_change_id),
+    next_question_id: maxNextId(questions, t.next_question_id),
+    next_offer_id: maxNextId(offers, t.next_offer_id),
+    jobs,
+    contacts,
+    events,
+    actions,
+    interviews,
+    stage_changes,
+    interview_changes,
+    questions,
+    offers,
+    profile,
+    quiet_days,
   }
   return {
+    source_version: v,
     schema_version: SCHEMA_VERSION,
     last_backup_at: Number(parsed.last_backup_at) || 0,
     tracker: migrated,
@@ -238,17 +328,36 @@ function migrateSnapshot(parsed) {
   }
 }
 
+function storageUsageBytes() {
+  let total = 0
+  for (const key of [STORAGE_KEY, PREP_KEY, THEME_KEY, PRE_V3_BACKUP_KEY]) {
+    try {
+      const val = localStorage.getItem(key)
+      if (val) total += new Blob([key, val]).size
+    } catch (_) {}
+  }
+  return total
+}
+
 function loadState() {
+  let raw = null
   try {
-    const raw = localStorage.getItem(STORAGE_KEY)
+    raw = localStorage.getItem(STORAGE_KEY)
     if (raw && raw.trim().length > 0) {
       const snap = migrateSnapshot(JSON.parse(raw))
+      // Keep an untouched copy of pre-v3 data before writing the migrated v3 payload.
+      if (snap.source_version < SCHEMA_VERSION && !localStorage.getItem(PRE_V3_BACKUP_KEY)) {
+        localStorage.setItem(PRE_V3_BACKUP_KEY, raw)
+      }
       state.tracker = snap.tracker
       state.lastBackupAt = snap.last_backup_at
+      if (snap.source_version < SCHEMA_VERSION) {
+        saveState()
+      }
     }
   } catch (_) {
-    // CRITICAL (C1): never overwrite corrupt localStorage automatically!
-    state.corruptRaw = localStorage.getItem(STORAGE_KEY)
+    // CRITICAL (C1): never overwrite corrupt or unmigrated localStorage automatically!
+    state.corruptRaw = raw !== null ? raw : localStorage.getItem(STORAGE_KEY)
     state.tracker = emptyTracker()
   }
   try {
@@ -271,7 +380,7 @@ function saveState() {
     localStorage.setItem(PREP_KEY, JSON.stringify(state.prep))
     return true
   } catch (err) {
-    showToast('Could not save on device storage')
+    showToast('Storage full — export a backup and free space')
     return false
   }
 }
@@ -849,6 +958,10 @@ function renderDetail() {
 
 function renderSettings() {
   const overdue = backupOverdue()
+  const usedBytes = storageUsageBytes()
+  const usedKb = (usedBytes / 1024).toFixed(1)
+  const nearLimit = usedBytes > STORAGE_LIMIT_BYTES * 0.8
+  const hasPreV3 = !!localStorage.getItem(PRE_V3_BACKUP_KEY)
   return `
     ${state.corruptRaw !== null ? renderCorruptBanner() : ''}
     <div class="card">
@@ -858,10 +971,12 @@ function renderSettings() {
       </p>
       ${state.lastBackupAt > 0 ? `<p class="item-sub">Last backup: ${escapeHtml(fmtLocal(state.lastBackupAt))}</p>` : ''}
       <p class="item-sub">${state.tracker.jobs.length} jobs · ${state.tracker.actions.length} actions · ${state.tracker.interviews.length} interviews</p>
+      <p class="item-sub ${nearLimit ? 'text-warn' : ''}">Storage used: ${usedKb} KB / ~5 MB${nearLimit ? ' (getting full — export a backup)' : ''}</p>
       <div class="grid-2">
         <button class="btn btn-primary" type="button" id="btn-export-json">Export Backup</button>
         <button class="btn" type="button" id="btn-import-json">Import Backup</button>
       </div>
+      ${hasPreV3 ? `<button class="btn btn-block" type="button" id="btn-dl-prev3">Download Pre-V2 Backup</button>` : ''}
       <p class="item-sub">Invalid or damaged backup files are rejected safely without changing your existing data.</p>
     </div>
 
@@ -1268,6 +1383,13 @@ function wireView() {
 
   document.getElementById('btn-import-json')?.addEventListener('click', () => {
     document.getElementById('import-input')?.click()
+  })
+
+  document.getElementById('btn-dl-prev3')?.addEventListener('click', () => {
+    const rawPre = localStorage.getItem(PRE_V3_BACKUP_KEY)
+    if (!rawPre) return
+    downloadFile(`callback-pre-v2-backup-${localDateKey()}.json`, rawPre, 'application/json')
+    showToast('Pre-V2 backup downloaded')
   })
 
   document.querySelectorAll('[data-theme-pick]').forEach((btn) => {

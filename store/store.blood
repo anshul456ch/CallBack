@@ -1,6 +1,6 @@
 namespace callback
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2u32
+pub const CURRENT_SCHEMA_VERSION: u32 = 3u32
 pub const SEVEN_DAYS_SECS: i64 = 604800
 
 @derive(Eq, Show, Copy)
@@ -24,6 +24,27 @@ pub fn MemStoreSlot.empty() -> MemStoreSlot {
     MemStoreSlot { raw: "" }
 }
 
+/// Explicit V1 JobStatus -> V2 JobStage mapping (Called -> Screening, Closed stays Closed).
+pub fn migrate_status_to_stage(status: JobStatus) -> JobStage {
+    match status {
+        .Called => .Screening
+        .Applied => .Applied
+        .Interview => .Interview
+        .Offer => .Offer
+        .Closed => .Closed
+    }
+}
+
+/// Explicit V1 InterviewResult -> V2 InterviewState mapping.
+pub fn migrate_result_to_state(result: InterviewResult) -> InterviewState {
+    match result {
+        .Pending => .Scheduled
+        .Passed => .Done
+        .Rejected => .Done
+        .Missed => .Missed
+    }
+}
+
 pub fn encode_snapshot(t: Tracker, last_backup_at: i64) -> str {
     let snap = Snapshot {
         schema_version: CURRENT_SCHEMA_VERSION
@@ -33,7 +54,7 @@ pub fn encode_snapshot(t: Tracker, last_backup_at: i64) -> str {
     std.json.encode<Snapshot>(snap)
 }
 
-/// Decodes v1 or v2 snapshots and migrates v1 -> v2 atomically with zero data loss.
+/// Decodes v1, v2, or v3 snapshots and migrates older schemas to v3 with zero data loss.
 /// Rejects schema_version 0 and any version > CURRENT_SCHEMA_VERSION.
 pub fn decode_snapshot(json: str) -> Snapshot fails { StoreError } {
     let snap = try { std.json.decode<Snapshot>(json)? } catch { _ => fail .BadFormat }
@@ -41,10 +62,23 @@ pub fn decode_snapshot(json: str) -> Snapshot fails { StoreError } {
         fail .UnsupportedVersion
     }
     if snap.schema_version < CURRENT_SCHEMA_VERSION {
-        snap.schema_version = CURRENT_SCHEMA_VERSION
-        if snap.tracker.next_interview_id == 0u64 {
-            snap.tracker.next_interview_id = 1u64
+        if snap.tracker.next_interview_id == 0u64 { snap.tracker.next_interview_id = 1u64 }
+        if snap.tracker.next_stage_change_id == 0u64 { snap.tracker.next_stage_change_id = 1u64 }
+        if snap.tracker.next_interview_change_id == 0u64 { snap.tracker.next_interview_change_id = 1u64 }
+        if snap.tracker.next_question_id == 0u64 { snap.tracker.next_question_id = 1u64 }
+        if snap.tracker.next_offer_id == 0u64 { snap.tracker.next_offer_id = 1u64 }
+        if snap.tracker.quiet_days == 0u32 { snap.tracker.quiet_days = 7u32 }
+
+        for i in 0u64..snap.tracker.jobs.len() {
+            snap.tracker.jobs[i].stage = migrate_status_to_stage(snap.tracker.jobs[i].status)
         }
+        for i in 0u64..snap.tracker.interviews.len() {
+            if snap.tracker.interviews[i].join_link.is_empty() && !snap.tracker.interviews[i].link.is_empty() {
+                snap.tracker.interviews[i].join_link = snap.tracker.interviews[i].link.clone()
+            }
+            snap.tracker.interviews[i].state = migrate_result_to_state(snap.tracker.interviews[i].result)
+        }
+        snap.schema_version = CURRENT_SCHEMA_VERSION
     }
     snap
 }
