@@ -1,0 +1,151 @@
+namespace callback
+
+const DAY_SECS: i64 = 86400
+
+/// Map a V2 JobStage back to the legacy JobStatus so existing queries stay consistent.
+pub fn stage_to_status(stage: JobStage) -> JobStatus {
+    match stage {
+        .Saved => .Applied
+        .Applied => .Applied
+        .Screening => .Called
+        .Interview => .Interview
+        .Offer => .Offer
+        .Rejected => .Closed
+        .Withdrawn => .Closed
+        .NoResponse => .Closed
+        .Closed => .Closed
+    }
+}
+
+/// True when a job is no longer active (so it should not be flagged as gone quiet).
+pub fn is_stage_closed(stage: JobStage) -> bool {
+    match stage {
+        .Rejected => true
+        .Withdrawn => true
+        .NoResponse => true
+        .Closed => true
+        _ => false
+    }
+}
+
+/// US-18: Move a job to a new stage, sync legacy status, and record a dated StageChange.
+/// Returns false when the job does not exist or is already in `to_stage`.
+pub fn Tracker.set_job_stage(mut t: Tracker, job_id: u64, to_stage: JobStage, now_s: i64) -> bool {
+    for i in 0u64..t.jobs.len() {
+        if t.jobs[i].id == job_id {
+            let from_stage = t.jobs[i].stage
+            if from_stage == to_stage {
+                return false
+            }
+            t.jobs[i].stage = to_stage
+            t.jobs[i].status = stage_to_status(to_stage)
+            let cid = t.next_stage_change_id
+            t.next_stage_change_id += 1u64
+            t.stage_changes.push(StageChange {
+                id: cid,
+                job_id,
+                from_stage,
+                to_stage,
+                time: now_s,
+            })
+            return true
+        }
+    }
+    false
+}
+
+/// US-18: Return all recorded stage changes for a job in stored order.
+pub fn Tracker.stage_history_for_job(t: Tracker, job_id: u64) -> Vec<StageChange> {
+    let out = Vec.new<StageChange>()
+    for i in 0u64..t.stage_changes.len() {
+        if t.stage_changes[i].job_id == job_id {
+            out.push(t.stage_changes[i].clone())
+        }
+    }
+    out
+}
+
+/// US-19 & US-22: Save job posting link, pasted description, and per-job quoted CTC/notice.
+pub fn Tracker.update_job_details(
+    mut t: Tracker,
+    job_id: u64,
+    job_link: str,
+    description: str,
+    stated_ctc: str,
+    stated_notice: str
+) -> bool {
+    for i in 0u64..t.jobs.len() {
+        if t.jobs[i].id == job_id {
+            t.jobs[i].job_link = job_link.clone()
+            t.jobs[i].description = description.clone()
+            t.jobs[i].stated_ctc = stated_ctc.clone()
+            t.jobs[i].stated_notice = stated_notice.clone()
+            return true
+        }
+    }
+    false
+}
+
+/// US-20: Latest recorded timestamp for a job across creation, events, stage changes, and interviews.
+pub fn Tracker.last_activity_at(t: Tracker, job_id: u64) -> i64 {
+    let latest = 0
+    for i in 0u64..t.jobs.len() {
+        if t.jobs[i].id == job_id && t.jobs[i].created_at > latest {
+            latest = t.jobs[i].created_at
+        }
+    }
+    for i in 0u64..t.events.len() {
+        if t.events[i].job_id == job_id && t.events[i].time > latest {
+            latest = t.events[i].time
+        }
+    }
+    for i in 0u64..t.stage_changes.len() {
+        if t.stage_changes[i].job_id == job_id && t.stage_changes[i].time > latest {
+            latest = t.stage_changes[i].time
+        }
+    }
+    for i in 0u64..t.interviews.len() {
+        if t.interviews[i].job_id == job_id && t.interviews[i].starts_at > latest {
+            latest = t.interviews[i].starts_at
+        }
+    }
+    latest
+}
+
+/// US-20: IDs of open jobs with no activity for at least `tracker.quiet_days` days.
+pub fn Tracker.quiet_job_ids(t: Tracker, now_s: i64) -> Vec<u64> {
+    let out = Vec.new<u64>()
+    let days = if t.quiet_days > 0u32 { t.quiet_days.to_i64() } else { 7 }
+    let threshold = now_s - (days * DAY_SECS)
+    for i in 0u64..t.jobs.len() {
+        let j = t.jobs[i]
+        if !is_stage_closed(j.stage) {
+            let last = t.last_activity_at(j.id)
+            if last <= threshold {
+                out.push(j.id)
+            }
+        }
+    }
+    out
+}
+
+/// US-20: Update the gone-quiet threshold (minimum 1 day).
+pub fn Tracker.set_quiet_days(mut t: Tracker, days: u32) {
+    t.quiet_days = if days > 0u32 { days } else { 1u32 }
+}
+
+/// US-22: Save the user's personal CTC, expected CTC, notice period, and last working day.
+pub fn Tracker.update_profile(
+    mut t: Tracker,
+    current_ctc: str,
+    expected_ctc: str,
+    notice_period: str,
+    last_working_day: str
+) {
+    t.profile = Profile {
+        current_ctc: current_ctc.clone(),
+        expected_ctc: expected_ctc.clone(),
+        notice_period: notice_period.clone(),
+        last_working_day: last_working_day.clone(),
+    }
+}

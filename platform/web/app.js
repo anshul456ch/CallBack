@@ -11,6 +11,19 @@ const STORAGE_LIMIT_BYTES = 5 * 1024 * 1024
 const SEVEN_DAYS_S = 604800
 
 const STATUSES = ['Called', 'Applied', 'Interview', 'Offer', 'Closed']
+const STAGES = ['Saved', 'Applied', 'Screening', 'Interview', 'Offer', 'Rejected', 'Withdrawn', 'NoResponse', 'Closed']
+const STAGE_LABELS = {
+  Saved: 'Saved',
+  Applied: 'Applied',
+  Screening: 'Screening',
+  Interview: 'Interview',
+  Offer: 'Offer',
+  Rejected: 'Rejected',
+  Withdrawn: 'Withdrawn',
+  NoResponse: 'No response',
+  Closed: 'Closed',
+}
+const CLOSED_STAGES = new Set(['Rejected', 'Withdrawn', 'NoResponse', 'Closed'])
 const SOURCES = ['Naukri', 'LinkedIn', 'Referral', 'Other']
 const ACTION_TYPES = [
   ['CallBack', 'Call back'],
@@ -460,8 +473,56 @@ const displayName = (job) => {
   const c = contactFor(job.id)
   return (c && c.phone) ? c.phone : `Job #${job.id}`
 }
+const stageLabel = (s) => STAGE_LABELS[s] || s || 'Screening'
+const jobStage = (j) => (j && j.stage) ? j.stage : migrateStatusToStage(j?.status)
+const isStageClosed = (stage) => CLOSED_STAGES.has(stage)
+function stageToStatus(stage) {
+  if (stage === 'Saved' || stage === 'Applied') return 'Applied'
+  if (stage === 'Screening') return 'Called'
+  if (stage === 'Interview') return 'Interview'
+  if (stage === 'Offer') return 'Offer'
+  return 'Closed'
+}
+function safeHttpUrl(raw) {
+  const s = String(raw || '').trim()
+  if (!s) return ''
+  return /^https?:\/\//i.test(s) ? s : ''
+}
+function setJobStage(job, toStage, atS = nowS()) {
+  if (!job || !STAGES.includes(toStage)) return false
+  const fromStage = jobStage(job)
+  if (fromStage === toStage) return false
+  job.stage = toStage
+  job.status = stageToStatus(toStage)
+  if (!Array.isArray(state.tracker.stage_changes)) state.tracker.stage_changes = []
+  const cid = state.tracker.next_stage_change_id++
+  state.tracker.stage_changes.push({ id: cid, job_id: job.id, from_stage: fromStage, to_stage: toStage, time: atS })
+  return true
+}
+function lastActivityAt(jobId) {
+  let latest = 0
+  const job = jobById(jobId)
+  if (job && job.created_at > latest) latest = job.created_at
+  for (const e of (state.tracker.events || [])) {
+    if (e.job_id === jobId && e.time > latest) latest = e.time
+  }
+  for (const sc of (state.tracker.stage_changes || [])) {
+    if (sc.job_id === jobId && sc.time > latest) latest = sc.time
+  }
+  for (const iv of (state.tracker.interviews || [])) {
+    if (iv.job_id === jobId && iv.starts_at > latest) latest = iv.starts_at
+  }
+  return latest
+}
+function quietJobIds(atS = nowS()) {
+  const days = Number(state.tracker.quiet_days) > 0 ? Number(state.tracker.quiet_days) : 7
+  const threshold = atS - days * 86400
+  return state.tracker.jobs
+    .filter((j) => !isStageClosed(jobStage(j)) && lastActivityAt(j.id) <= threshold)
+    .map((j) => j.id)
+}
 const hasPendingAction = (jobId) => state.tracker.actions.some((a) => a.job_id === jobId && !a.done)
-const missingActionIds = () => state.tracker.jobs.filter((j) => j.status !== 'Closed' && !hasPendingAction(j.id)).map((j) => j.id)
+const missingActionIds = () => state.tracker.jobs.filter((j) => !isStageClosed(jobStage(j)) && !hasPendingAction(j.id)).map((j) => j.id)
 const backupOverdue = () => state.lastBackupAt <= 0 || (nowS() - state.lastBackupAt) > SEVEN_DAYS_S
 
 function findDuplicates(company, role, phone) {
@@ -572,6 +633,8 @@ function renderToday() {
   const overdue = pending.filter((a) => a.due_at < now)
   const today = pending.filter((a) => a.due_at >= now)
   const missing = missingActionIds()
+  const quiet = quietJobIds(now)
+  const quietDays = Number(state.tracker.quiet_days) > 0 ? Number(state.tracker.quiet_days) : 7
   const stats = weeklyStats()
   const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())
 
@@ -657,6 +720,17 @@ function renderToday() {
         </div>
       </div>
     ` : ''}
+
+    ${quiet.length > 0 ? `
+      <div class="card card-warn">
+        <div class="row between">
+          <div class="grow">
+            <strong>${quiet.length} job${quiet.length === 1 ? '' : 's'} gone quiet (${quietDays}+ days)</strong>
+          </div>
+          <button class="btn btn-sm" type="button" id="btn-show-quiet">View</button>
+        </div>
+      </div>
+    ` : ''}
   `
 }
 
@@ -664,10 +738,13 @@ function renderJobs() {
   const q = state.search.trim().toLowerCase()
   const normQ = normalizePhone(q)
   const missingSet = new Set(missingActionIds())
+  const quietSet = new Set(quietJobIds())
 
   const filtered = state.tracker.jobs.filter((j) => {
+    const stg = jobStage(j)
     if (state.filterStatus === 'Missing' && !missingSet.has(j.id)) return false
-    if (state.filterStatus !== 'All' && state.filterStatus !== 'Missing' && j.status !== state.filterStatus) return false
+    if (state.filterStatus === 'Quiet' && !quietSet.has(j.id)) return false
+    if (state.filterStatus !== 'All' && state.filterStatus !== 'Missing' && state.filterStatus !== 'Quiet' && stg !== state.filterStatus && j.status !== state.filterStatus) return false
     if (!q) return true
     const c = contactFor(j.id)
     const haystack = `${j.company} ${j.role} ${j.location} ${c?.name || ''}`.toLowerCase()
@@ -685,7 +762,8 @@ function renderJobs() {
     <div class="chips">
       ${chip('All', 'All')}
       ${chip('Missing', 'Needs action')}
-      ${STATUSES.map((s) => chip(s, s)).join('')}
+      ${chip('Quiet', 'Gone quiet')}
+      ${STAGES.map((s) => chip(s, stageLabel(s))).join('')}
     </div>
     ${filtered.length === 0 ? `
       <div class="card empty">
@@ -697,6 +775,8 @@ function renderJobs() {
       const c = contactFor(j.id)
       const tel = c ? telHref(c.phone) : ''
       const needsAct = missingSet.has(j.id)
+      const isQuiet = quietSet.has(j.id)
+      const stg = jobStage(j)
       return `
         <div class="card" data-open-job="${j.id}" style="cursor:pointer">
           <div class="row between">
@@ -704,10 +784,11 @@ function renderJobs() {
               <p class="item-title">${escapeHtml(displayName(j))}</p>
               <p class="item-sub">${escapeHtml([j.role, c?.name, j.location].filter(Boolean).join(' · ') || c?.phone || 'No extra details')}</p>
             </div>
-            <span class="badge badge-${j.status}">${j.status}</span>
+            <span class="badge badge-${stageToStatus(stg)}">${escapeHtml(stageLabel(stg))}</span>
           </div>
           <div class="row-wrap">
             ${needsAct ? '<span class="badge badge-missing">No next action</span>' : ''}
+            ${isQuiet ? '<span class="badge badge-overdue">Gone quiet</span>' : ''}
             ${tel ? `<a class="btn btn-sm" href="${tel}" onclick="event.stopPropagation()">Call</a>` : ''}
             <button class="btn btn-sm" type="button" data-open-job="${j.id}">Open</button>
           </div>
@@ -799,6 +880,11 @@ function renderDetail() {
     ['Reschedule', `Hi${c?.name ? ' ' + c.name : ''}, could we please reschedule our interview for ${j.role || 'the role'} at ${displayName(j)}? Happy to share alternate slots.`],
   ]
 
+  const stg = jobStage(j)
+  const stageHist = (state.tracker.stage_changes || []).filter((sc) => sc.job_id === j.id).sort((a, b) => b.time - a.time)
+  const isQuiet = quietJobIds().includes(j.id)
+  const safeLink = safeHttpUrl(j.job_link)
+
   return `
     <div class="card">
       <div class="row between">
@@ -807,8 +893,9 @@ function renderDetail() {
           <p class="item-sub">${escapeHtml([j.role, j.source, j.salary, j.location].filter(Boolean).join(' · '))}</p>
           ${c?.name || c?.phone ? `<p class="item-sub">${escapeHtml([c.name, c.phone].filter(Boolean).join(' · '))}</p>` : ''}
         </div>
-        <span class="badge badge-${j.status}">${j.status}</span>
+        <span class="badge badge-${stageToStatus(stg)}">${escapeHtml(stageLabel(stg))}</span>
       </div>
+      ${isQuiet ? `<p class="item-sub text-warn">No update for ${Number(state.tracker.quiet_days) || 7}+ days — follow up or close this job.</p>` : ''}
       ${tel ? `
         <div class="grid-2">
           <a class="btn btn-primary" href="${tel}">Call</a>
@@ -816,8 +903,48 @@ function renderDetail() {
         </div>
       ` : ''}
       <div class="chips">
-        ${STATUSES.map((s) => `<button class="chip ${j.status === s ? 'active' : ''}" type="button" data-set-status="${s}">${s}</button>`).join('')}
+        ${STAGES.map((s) => `<button class="chip ${stg === s ? 'active' : ''}" type="button" data-set-stage="${s}">${escapeHtml(stageLabel(s))}</button>`).join('')}
       </div>
+      <details>
+        <summary>Stage history (${stageHist.length})</summary>
+        <div style="display:flex;flex-direction:column;gap:6px;padding-top:6px">
+          ${stageHist.length === 0
+            ? '<p class="item-sub">No stage changes recorded yet (pre-V2 jobs start without history).</p>'
+            : stageHist.map((sc) => `<div class="item-sub">${escapeHtml(stageLabel(sc.from_stage))} → <strong>${escapeHtml(stageLabel(sc.to_stage))}</strong> · ${escapeHtml(fmtLocal(sc.time))}</div>`).join('')
+          }
+        </div>
+      </details>
+    </div>
+
+    <div class="card">
+      <details ${j.job_link || j.description || j.stated_ctc || j.stated_notice ? 'open' : ''}>
+        <summary>Job details &amp; what I told HR</summary>
+        <div style="display:flex;flex-direction:column;gap:10px;padding-top:8px">
+          <div class="field">
+            <label for="detail-job-link">Job link</label>
+            <input id="detail-job-link" type="url" placeholder="https://..." value="${escapeHtml(j.job_link || '')}">
+          </div>
+          ${safeLink ? `<a class="btn btn-sm" href="${escapeHtml(safeLink)}" target="_blank" rel="noopener">Open job posting</a>` : ''}
+          <div class="field">
+            <label for="detail-job-desc">Job description (saved offline)</label>
+            <textarea id="detail-job-desc" placeholder="Paste JD so you keep it even if the posting is removed...">${escapeHtml(j.description || '')}</textarea>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="detail-stated-ctc">CTC quoted</label>
+              <input id="detail-stated-ctc" type="text" placeholder="e.g. 22 LPA" value="${escapeHtml(j.stated_ctc || '')}">
+            </div>
+            <div class="field">
+              <label for="detail-stated-notice">Notice quoted</label>
+              <input id="detail-stated-notice" type="text" placeholder="e.g. 30 days" value="${escapeHtml(j.stated_notice || '')}">
+            </div>
+          </div>
+          <div class="grid-2">
+            <button class="btn btn-primary btn-sm" type="button" id="btn-save-job-details">Save details</button>
+            <button class="btn btn-sm" type="button" id="btn-use-profile">Use my card</button>
+          </div>
+        </div>
+      </details>
     </div>
 
     <div class="card">
@@ -962,8 +1089,28 @@ function renderSettings() {
   const usedKb = (usedBytes / 1024).toFixed(1)
   const nearLimit = usedBytes > STORAGE_LIMIT_BYTES * 0.8
   const hasPreV3 = !!localStorage.getItem(PRE_V3_BACKUP_KEY)
+  const profile = state.tracker.profile || emptyProfile()
+  const quietDays = Number(state.tracker.quiet_days) > 0 ? Number(state.tracker.quiet_days) : 7
   return `
     ${state.corruptRaw !== null ? renderCorruptBanner() : ''}
+    <div class="card">
+      <div class="section-title" style="margin:0">My CTC &amp; Notice Card</div>
+      <p class="item-sub">Keep these handy so you answer HR consistently.</p>
+      <div class="grid-2">
+        <div class="field"><label for="prof-cur-ctc">Current CTC</label><input id="prof-cur-ctc" type="text" placeholder="e.g. 18 LPA" value="${escapeHtml(profile.current_ctc || '')}"></div>
+        <div class="field"><label for="prof-exp-ctc">Expected CTC</label><input id="prof-exp-ctc" type="text" placeholder="e.g. 24 LPA" value="${escapeHtml(profile.expected_ctc || '')}"></div>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label for="prof-notice">Notice period</label><input id="prof-notice" type="text" placeholder="e.g. 60 days" value="${escapeHtml(profile.notice_period || '')}"></div>
+        <div class="field"><label for="prof-lwd">Last working day</label><input id="prof-lwd" type="date" value="${escapeHtml(profile.last_working_day || '')}"></div>
+      </div>
+      <div class="field">
+        <label for="setting-quiet-days">Flag jobs gone quiet after (days)</label>
+        <input id="setting-quiet-days" type="number" inputmode="numeric" min="1" max="90" value="${quietDays}">
+      </div>
+      <button class="btn btn-primary btn-sm" type="button" id="btn-save-profile">Save Card &amp; Settings</button>
+    </div>
+
     <div class="card">
       <div class="section-title" style="margin:0">Backup &amp; Restore</div>
       <p class="item-title ${overdue ? 'text-warn' : 'text-ok'}">
@@ -1052,7 +1199,10 @@ function submitQuickAdd(missed, force = false) {
 
   const now = nowS()
   const jobId = state.tracker.next_job_id++
-  state.tracker.jobs.push({ id: jobId, company, role, source, salary, location, status: 'Called', created_at: now })
+  state.tracker.jobs.push({
+    id: jobId, company, role, source, salary, location, status: 'Called', created_at: now,
+    stage: 'Screening', job_link: '', description: '', resume_name: '', stated_ctc: '', stated_notice: '',
+  })
   if (hr_name || phone) {
     state.tracker.contacts.push({ id: state.tracker.next_contact_id++, job_id: jobId, name: hr_name, phone, email: '' })
   }
@@ -1084,6 +1234,10 @@ function wireView() {
   document.getElementById('btn-go-backup')?.addEventListener('click', () => go('settings'))
   document.getElementById('btn-show-missing')?.addEventListener('click', () => {
     state.filterStatus = 'Missing'
+    go('jobs')
+  })
+  document.getElementById('btn-show-quiet')?.addEventListener('click', () => {
+    state.filterStatus = 'Quiet'
     go('jobs')
   })
 
@@ -1181,7 +1335,10 @@ function wireView() {
     if (!p) return
     const now = nowS()
     const jobId = state.tracker.next_job_id++
-    state.tracker.jobs.push({ id: jobId, company: p.company, role: p.role, source: p.source, salary: p.salary, location: p.location, status: 'Called', created_at: now })
+    state.tracker.jobs.push({
+      id: jobId, company: p.company, role: p.role, source: p.source, salary: p.salary, location: p.location, status: 'Called', created_at: now,
+      stage: 'Screening', job_link: '', description: '', resume_name: '', stated_ctc: '', stated_notice: '',
+    })
     if (p.hr_name || p.phone) state.tracker.contacts.push({ id: state.tracker.next_contact_id++, job_id: jobId, name: p.hr_name, phone: p.phone, email: '' })
     if (p.notes) state.tracker.events.push({ id: state.tracker.next_event_id++, job_id: jobId, kind: 'Note', time: now, text: p.notes })
     if (p.missed) {
@@ -1206,16 +1363,42 @@ function wireView() {
     }
   })
 
-  // Detail status, actions, interviews, prep, templates, timeline, delete
-  document.querySelectorAll('[data-set-status]').forEach((btn) => {
+  // Detail stage, job details, actions, interviews, prep, templates, timeline, delete
+  document.querySelectorAll('[data-set-stage]').forEach((btn) => {
     btn.addEventListener('click', () => {
       const j = jobById(state.selectedJobId)
       if (!j) return
-      j.status = btn.dataset.setStatus
-      saveState()
-      render()
-      showToast(`Status: ${j.status}`)
+      const next = btn.dataset.setStage
+      if (setJobStage(j, next)) {
+        saveState()
+        render()
+        showToast(`Stage: ${stageLabel(next)}`)
+      }
     })
+  })
+  document.getElementById('btn-save-job-details')?.addEventListener('click', () => {
+    const j = jobById(state.selectedJobId)
+    if (!j) return
+    j.job_link = (document.getElementById('detail-job-link')?.value || '').trim()
+    j.description = (document.getElementById('detail-job-desc')?.value || '').trim()
+    j.stated_ctc = (document.getElementById('detail-stated-ctc')?.value || '').trim()
+    j.stated_notice = (document.getElementById('detail-stated-notice')?.value || '').trim()
+    if (saveState()) {
+      render()
+      showToast('Job details saved')
+    }
+  })
+  document.getElementById('btn-use-profile')?.addEventListener('click', () => {
+    const p = state.tracker.profile || emptyProfile()
+    const ctcEl = document.getElementById('detail-stated-ctc')
+    const noticeEl = document.getElementById('detail-stated-notice')
+    if (!p.expected_ctc && !p.current_ctc && !p.notice_period) {
+      showToast('Fill your CTC & Notice card in Settings first')
+      return
+    }
+    if (ctcEl && (p.expected_ctc || p.current_ctc)) ctcEl.value = p.expected_ctc || p.current_ctc
+    if (noticeEl && p.notice_period) noticeEl.value = p.notice_period
+    showToast('Filled from your card — tap Save details')
   })
   document.getElementById('btn-add-action')?.addEventListener('click', () => {
     const kind = document.getElementById('new-act-type')?.value || 'FollowUp'
@@ -1259,7 +1442,7 @@ function wireView() {
     const id = state.tracker.next_interview_id++
     state.tracker.interviews.push({ id, job_id: state.selectedJobId, round, starts_at: start, duration_mins: dur, mode, link, contact: '', result: 'Pending' })
     const j = jobById(state.selectedJobId)
-    if (j) j.status = 'Interview'
+    if (j) setJobStage(j, 'Interview')
     saveState()
     render()
     showToast(ov.length > 0 ? 'Scheduled (note: overlaps another slot)' : 'Interview scheduled')
@@ -1361,7 +1544,21 @@ function wireView() {
     showToast('Job deleted', true)
   })
 
-  // Settings: Export / Import / Theme
+  // Settings: Profile card, Gone quiet, Export / Import / Theme
+  document.getElementById('btn-save-profile')?.addEventListener('click', () => {
+    state.tracker.profile = {
+      current_ctc: (document.getElementById('prof-cur-ctc')?.value || '').trim(),
+      expected_ctc: (document.getElementById('prof-exp-ctc')?.value || '').trim(),
+      notice_period: (document.getElementById('prof-notice')?.value || '').trim(),
+      last_working_day: (document.getElementById('prof-lwd')?.value || '').trim(),
+    }
+    const rawDays = Number(document.getElementById('setting-quiet-days')?.value)
+    state.tracker.quiet_days = Number.isFinite(rawDays) && rawDays >= 1 ? Math.floor(rawDays) : 7
+    if (saveState()) {
+      render()
+      showToast('Card & settings saved')
+    }
+  })
   document.getElementById('btn-export-json')?.addEventListener('click', () => {
     const ts = nowS()
     const json = JSON.stringify({

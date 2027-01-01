@@ -1,0 +1,84 @@
+namespace callback
+
+// US-18: Moving stages records dated history and keeps legacy status synced
+test "pipeline stage change records history and syncs status" {
+    let t = Tracker.new()
+    let j = t.quick_add(QuickAddInput { company: "Acme", phone: "9876543210" }, 1000)?
+
+    assert t.set_job_stage(j, .Saved, 1100)
+    assert t.set_job_stage(j, .Applied, 1200)
+    assert t.set_job_stage(j, .Interview, 1300)
+    // Repeating same stage does not add a duplicate history row
+    assert !t.set_job_stage(j, .Interview, 1400)
+    // Missing job returns false
+    assert !t.set_job_stage(999u64, .Offer, 1500)
+
+    let job = t.jobs[0]
+    assert job.stage == .Interview
+    assert job.status == .Interview
+
+    let hist = t.stage_history_for_job(j)
+    assert hist.len() == 3
+    assert hist[0].from_stage == .Screening && hist[0].to_stage == .Saved && hist[0].time == 1100
+    assert hist[1].from_stage == .Saved && hist[1].to_stage == .Applied && hist[1].time == 1200
+    assert hist[2].from_stage == .Applied && hist[2].to_stage == .Interview && hist[2].time == 1300
+}
+
+// US-19 & US-22: Save job link, pasted description, and per-job quoted CTC/notice
+test "pipeline update job details stores link description and quoted values" {
+    let t = Tracker.new()
+    let j1 = t.quick_add(QuickAddInput { company: "Acme" }, 1000)?
+    let j2 = t.quick_add(QuickAddInput { company: "Beacon" }, 1000)?
+
+    assert t.update_job_details(
+        j1,
+        "https://jobs.example.com/123",
+        "Backend engineer role in Bengaluru",
+        "22 LPA",
+        "30 days"
+    )
+    assert !t.update_job_details(999u64, "x", "y", "z", "w")
+
+    assert t.jobs[0].job_link == "https://jobs.example.com/123"
+    assert t.jobs[0].description == "Backend engineer role in Bengaluru"
+    assert t.jobs[0].stated_ctc == "22 LPA"
+    assert t.jobs[0].stated_notice == "30 days"
+    assert t.jobs[1].job_link == ""
+    assert t.jobs[1].stated_ctc == ""
+}
+
+// US-20: Gone quiet flags open jobs untouched for quiet_days (default 7)
+test "pipeline quiet jobs flags stale open jobs and respects custom threshold" {
+    let t = Tracker.new()
+    let day = 86400
+    let now = 100 * day
+
+    let j_stale = t.quick_add(QuickAddInput { company: "Stale Co" }, now - 8 * day)?
+    let j_fresh = t.quick_add(QuickAddInput { company: "Fresh Co" }, now - 8 * day)?
+    let _ = t.add_event(j_fresh, .Note, now - 2 * day, "HR replied")
+    let j_closed = t.quick_add(QuickAddInput { company: "Closed Co" }, now - 20 * day)?
+    let _ = t.set_job_stage(j_closed, .Rejected, now - 15 * day)
+
+    let quiet = t.quiet_job_ids(now)
+    assert quiet.len() == 1
+    assert quiet[0] == j_stale
+
+    // Lower threshold to 1 day -> both stale and fresh are flagged, closed stays ignored
+    t.set_quiet_days(1u32)
+    let quiet_1d = t.quiet_job_ids(now)
+    assert quiet_1d.len() == 2
+
+    // Zero clamps to 1
+    t.set_quiet_days(0u32)
+    assert t.quiet_days == 1u32
+}
+
+// US-22: Personal CTC and notice profile card
+test "pipeline update profile saves ctc notice period and last working day" {
+    let t = Tracker.new()
+    t.update_profile("18 LPA", "24 LPA", "60 days", "2027-03-01")
+    assert t.profile.current_ctc == "18 LPA"
+    assert t.profile.expected_ctc == "24 LPA"
+    assert t.profile.notice_period == "60 days"
+    assert t.profile.last_working_day == "2027-03-01"
+}

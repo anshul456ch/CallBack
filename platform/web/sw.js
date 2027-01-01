@@ -1,4 +1,4 @@
-const CACHE_NAME = 'callback-shell-v3'
+const CACHE_NAME = 'callback-shell-v4'
 const ASSETS = [
   './',
   './index.html',
