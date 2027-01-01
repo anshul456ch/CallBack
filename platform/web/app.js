@@ -545,11 +545,57 @@ function findDuplicates(company, role, phone) {
   return [...seen]
 }
 
+function interviewState(iv) {
+  return iv?.state || migrateResultToState(iv?.result)
+}
+
+function directionsHref(address) {
+  const a = String(address || '').trim()
+  return a ? `https://maps.google.com/?q=${encodeURIComponent(a)}` : ''
+}
+
+function rescheduleInterview(iv, newTime, reason = '', atS = nowS()) {
+  if (!iv || !newTime) return false
+  const oldTime = iv.starts_at
+  iv.starts_at = newTime
+  iv.state = 'Scheduled'
+  if (!Array.isArray(state.tracker.interview_changes)) state.tracker.interview_changes = []
+  const cid = state.tracker.next_interview_change_id++
+  const r = String(reason || '').trim()
+  state.tracker.interview_changes.push({ id: cid, interview_id: iv.id, old_time: oldTime, new_time: newTime, reason: r, time: atS })
+  state.tracker.events.push({
+    id: state.tracker.next_event_id++,
+    job_id: iv.job_id,
+    kind: 'Note',
+    time: atS,
+    text: r ? `Rescheduled ${iv.round} (${r}) — replace the old calendar entry.` : `Rescheduled ${iv.round} — replace the old calendar entry.`,
+  })
+  return true
+}
+
+function cancelInterview(iv, reason = '', atS = nowS()) {
+  if (!iv || interviewState(iv) === 'Cancelled') return false
+  const oldTime = iv.starts_at
+  iv.state = 'Cancelled'
+  if (!Array.isArray(state.tracker.interview_changes)) state.tracker.interview_changes = []
+  const cid = state.tracker.next_interview_change_id++
+  const r = String(reason || '').trim()
+  state.tracker.interview_changes.push({ id: cid, interview_id: iv.id, old_time: oldTime, new_time: 0, reason: r, time: atS })
+  state.tracker.events.push({
+    id: state.tracker.next_event_id++,
+    job_id: iv.job_id,
+    kind: 'Note',
+    time: atS,
+    text: r ? `Cancelled ${iv.round} (${r}) — remove the old calendar entry.` : `Cancelled ${iv.round} — remove the old calendar entry.`,
+  })
+  return true
+}
+
 function findOverlaps(startS, durationMins, excludeId = null) {
   const endS = startS + durationMins * 60
   return state.tracker.interviews.filter((iv) => {
     if (excludeId && iv.id === excludeId) return false
-    if (iv.result === 'Missed' || iv.result === 'Rejected') return false
+    if (interviewState(iv) === 'Cancelled' || iv.result === 'Missed' || iv.result === 'Rejected') return false
     const ivEnd = iv.starts_at + (iv.duration_mins || 60) * 60
     return startS < ivEnd && iv.starts_at < endS
   })
@@ -635,6 +681,9 @@ function renderToday() {
   const missing = missingActionIds()
   const quiet = quietJobIds(now)
   const quietDays = Number(state.tracker.quiet_days) > 0 ? Number(state.tracker.quiet_days) : 7
+  const upcomingIvs = state.tracker.interviews
+    .filter((iv) => interviewState(iv) === 'Scheduled' && iv.starts_at >= localDayStartS(now))
+    .sort((a, b) => a.starts_at - b.starts_at)
   const stats = weeklyStats()
   const dateLabel = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(new Date())
 
@@ -694,6 +743,33 @@ function renderToday() {
         <div class="stat-box"><div class="stat-num">${stats.offers}</div><div class="stat-lbl">Offers</div></div>
       </div>
     </div>
+
+    ${upcomingIvs.length > 0 ? `
+      <div class="section-title">Upcoming interviews (${upcomingIvs.length})</div>
+      ${upcomingIvs.slice(0, 5).map((iv) => {
+        const job = jobById(iv.job_id)
+        const joinUrl = safeHttpUrl(iv.join_link || iv.link)
+        const dirUrl = directionsHref(iv.address)
+        return `
+          <div class="card">
+            <div class="row between">
+              <div class="grow">
+                <p class="item-title">${escapeHtml(displayName(job))} · ${escapeHtml(iv.round)}</p>
+                <p class="item-time">${escapeHtml(fmtLocal(iv.starts_at))} · ${iv.duration_mins} min${iv.round_type ? ` · ${escapeHtml(iv.round_type)}` : ''}</p>
+                ${iv.interviewer ? `<p class="item-sub">Interviewer: ${escapeHtml(iv.interviewer)}</p>` : ''}
+              </div>
+              <span class="badge badge-Interview">${escapeHtml(iv.mode)}</span>
+            </div>
+            <div class="row-wrap">
+              ${joinUrl ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(joinUrl)}" target="_blank" rel="noopener">Join</a>` : ''}
+              ${dirUrl ? `<a class="btn btn-sm" href="${escapeHtml(dirUrl)}" target="_blank" rel="noopener">Directions</a>` : ''}
+              <button class="btn btn-sm" type="button" data-ics-iv="${iv.id}">Calendar</button>
+              <button class="btn btn-sm" type="button" data-open-job="${iv.job_id}">Open</button>
+            </div>
+          </div>
+        `
+      }).join('')}
+    ` : ''}
 
     ${overdue.length > 0 ? `
       <div class="section-title overdue">Overdue (${overdue.length})</div>
@@ -977,24 +1053,60 @@ function renderDetail() {
       ${interviews.map((iv) => {
         const checks = state.prep[iv.id] || []
         const doneCount = checks.filter(Boolean).length
+        const ivSt = interviewState(iv)
+        const joinUrl = safeHttpUrl(iv.join_link || iv.link)
+        const dirUrl = directionsHref(iv.address)
+        const hist = (state.tracker.interview_changes || []).filter((hc) => hc.interview_id === iv.id).sort((a, b) => b.time - a.time)
+        const badgeCls = ivSt === 'Cancelled' ? 'badge-overdue' : iv.result === 'Passed' ? 'badge-Offer' : iv.result === 'Missed' || iv.result === 'Rejected' ? 'badge-overdue' : 'badge-Interview'
+        const badgeTxt = ivSt === 'Cancelled' ? 'Cancelled' : iv.result
         return `
           <div style="border-top:1px solid var(--border);padding-top:10px;display:flex;flex-direction:column;gap:8px">
             <div class="row between">
               <div class="grow">
                 <strong>${escapeHtml(iv.round)} (${escapeHtml(iv.mode)})</strong>
-                <div class="item-time">${escapeHtml(fmtLocal(iv.starts_at))} · ${iv.duration_mins} min</div>
-                ${iv.link ? `<div class="item-sub">${escapeHtml(iv.link)}</div>` : ''}
+                <div class="item-time">${escapeHtml(fmtLocal(iv.starts_at))} · ${iv.duration_mins} min${iv.round_type ? ` · ${escapeHtml(iv.round_type)}` : ''}</div>
+                ${iv.interviewer ? `<div class="item-sub">Interviewer: ${escapeHtml(iv.interviewer)}</div>` : ''}
+                ${iv.join_link || iv.link ? `<div class="item-sub">${escapeHtml(iv.join_link || iv.link)}</div>` : ''}
+                ${iv.address ? `<div class="item-sub">${escapeHtml(iv.address)}</div>` : ''}
+                ${iv.next_step ? `<div class="item-sub">Next step: ${escapeHtml(iv.next_step)}</div>` : ''}
               </div>
-              <span class="badge ${iv.result === 'Passed' ? 'badge-Offer' : iv.result === 'Missed' || iv.result === 'Rejected' ? 'badge-overdue' : 'badge-Interview'}">${iv.result}</span>
+              <span class="badge ${badgeCls}">${escapeHtml(badgeTxt)}</span>
             </div>
             <div class="row-wrap">
-              ${iv.result === 'Pending' ? `
+              ${ivSt === 'Scheduled' && joinUrl ? `<a class="btn btn-primary btn-sm" href="${escapeHtml(joinUrl)}" target="_blank" rel="noopener">Join</a>` : ''}
+              ${ivSt === 'Scheduled' && dirUrl ? `<a class="btn btn-sm" href="${escapeHtml(dirUrl)}" target="_blank" rel="noopener">Directions</a>` : ''}
+              ${ivSt === 'Scheduled' && iv.result === 'Pending' ? `
                 <button class="btn btn-primary btn-sm" type="button" data-iv-res="${iv.id}:Passed">Passed</button>
                 <button class="btn btn-sm" type="button" data-iv-res="${iv.id}:Rejected">Rejected</button>
                 <button class="btn btn-danger-outline btn-sm" type="button" data-iv-res="${iv.id}:Missed">Missed</button>
               ` : ''}
               <button class="btn btn-sm" type="button" data-ics-iv="${iv.id}">Add to Calendar</button>
             </div>
+            ${ivSt === 'Scheduled' ? `
+              <details>
+                <summary>Reschedule or cancel</summary>
+                <div style="display:flex;flex-direction:column;gap:8px;padding-top:6px">
+                  <div class="grid-2">
+                    <div class="field"><label>New date</label><input type="date" id="resched-date-${iv.id}" value="${localDateKey(iv.starts_at)}"></div>
+                    <div class="field"><label>New time</label><input type="time" id="resched-time-${iv.id}" value="${localTimeInput(iv.starts_at)}"></div>
+                  </div>
+                  <div class="field"><label>Reason (optional)</label><input type="text" id="resched-reason-${iv.id}" placeholder="HR requested new slot"></div>
+                  <div class="grid-2">
+                    <button class="btn btn-primary btn-sm" type="button" data-resched="${iv.id}">Save New Time</button>
+                    <button class="btn btn-danger-outline btn-sm" type="button" data-cancel-iv="${iv.id}">Cancel Interview</button>
+                  </div>
+                  <p class="item-sub">Reminder: replace or remove the old calendar entry after changing.</p>
+                </div>
+              </details>
+            ` : ''}
+            ${hist.length > 0 ? `
+              <details>
+                <summary>Change history (${hist.length})</summary>
+                <div style="display:flex;flex-direction:column;gap:4px;padding-top:6px">
+                  ${hist.map((hc) => `<div class="item-sub">${hc.new_time === 0 ? `Cancelled (was ${escapeHtml(fmtLocal(hc.old_time))})` : `${escapeHtml(fmtLocal(hc.old_time))} → <strong>${escapeHtml(fmtLocal(hc.new_time))}</strong>`}${hc.reason ? ` · ${escapeHtml(hc.reason)}` : ''}</div>`).join('')}
+                </div>
+              </details>
+            ` : ''}
             <details>
               <summary>Prep checklist (${doneCount}/${PREP_ITEMS.length})</summary>
               ${PREP_ITEMS.map((item, idx) => `
@@ -1011,7 +1123,19 @@ function renderDetail() {
       <details>
         <summary>+ Schedule interview</summary>
         <div style="display:flex;flex-direction:column;gap:10px;padding-top:6px">
-          <div class="field"><label for="iv-round">Round</label><input id="iv-round" type="text" placeholder="Technical Round 1"></div>
+          <div class="grid-2">
+            <div class="field"><label for="iv-round">Round</label><input id="iv-round" type="text" placeholder="Round 1"></div>
+            <div class="field">
+              <label for="iv-round-type">Type</label>
+              <select id="iv-round-type">
+                <option value="HR">HR</option>
+                <option value="Technical">Technical</option>
+                <option value="System Design">System Design</option>
+                <option value="Managerial">Managerial</option>
+                <option value="Other">Other</option>
+              </select>
+            </div>
+          </div>
           <div class="grid-2">
             <div class="field"><label for="iv-date">Date</label><input id="iv-date" type="date" value="${defaultDate}"></div>
             <div class="field"><label for="iv-time">Time</label><input id="iv-time" type="time" value="11:00"></div>
@@ -1026,7 +1150,10 @@ function renderDetail() {
               <input id="iv-dur" type="number" inputmode="numeric" value="60" min="15" max="240">
             </div>
           </div>
-          <div class="field"><label for="iv-link">Link or address</label><input id="iv-link" type="text" placeholder="https://meet.google.com/..."></div>
+          <div class="field"><label for="iv-interviewer">Interviewer (optional)</label><input id="iv-interviewer" type="text" placeholder="Name / role"></div>
+          <div class="field"><label for="iv-link">Meeting link (for video)</label><input id="iv-link" type="url" placeholder="https://meet.google.com/..."></div>
+          <div class="field"><label for="iv-address">Address (for onsite)</label><input id="iv-address" type="text" placeholder="Office address"></div>
+          <div class="field"><label for="iv-next-step">Next step (optional)</label><input id="iv-next-step" type="text" placeholder="e.g. Await HR call"></div>
           <div id="iv-overlap-warn" class="item-sub text-warn" hidden></div>
           <button class="btn btn-primary" type="button" id="btn-sched-iv">Schedule Interview</button>
         </div>
@@ -1300,7 +1427,8 @@ function wireView() {
       if (!iv) return
       const job = jobById(iv.job_id)
       const endS = iv.starts_at + (iv.duration_mins || 60) * 60
-      const ics = buildIcs(`interview-${iv.id}@callback.local`, `${displayName(job)} - ${iv.round}`, iv.link, iv.starts_at, endS)
+      const loc = iv.join_link || iv.link || iv.address || ''
+      const ics = buildIcs(`interview-${iv.id}@callback.local`, `${displayName(job)} - ${iv.round}`, loc, iv.starts_at, endS)
       downloadFile(`callback-interview-${iv.id}.ics`, ics, 'text/calendar;charset=utf-8')
       showToast('Calendar reminder ready')
     })
@@ -1430,17 +1558,25 @@ function wireView() {
 
   document.getElementById('btn-sched-iv')?.addEventListener('click', () => {
     const round = (document.getElementById('iv-round')?.value || '').trim() || 'Interview'
+    const round_type = (document.getElementById('iv-round-type')?.value || '').trim()
     const start = combineLocalDateTime(document.getElementById('iv-date')?.value, document.getElementById('iv-time')?.value)
     const dur = Math.max(15, Number(document.getElementById('iv-dur')?.value) || 60)
     const mode = document.getElementById('iv-mode')?.value || 'Video'
-    const link = (document.getElementById('iv-link')?.value || '').trim()
+    const interviewer = (document.getElementById('iv-interviewer')?.value || '').trim()
+    const join_link = (document.getElementById('iv-link')?.value || '').trim()
+    const address = (document.getElementById('iv-address')?.value || '').trim()
+    const next_step = (document.getElementById('iv-next-step')?.value || '').trim()
     if (!start) {
       showToast('Pick a valid date and time')
       return
     }
     const ov = findOverlaps(start, dur)
     const id = state.tracker.next_interview_id++
-    state.tracker.interviews.push({ id, job_id: state.selectedJobId, round, starts_at: start, duration_mins: dur, mode, link, contact: '', result: 'Pending' })
+    state.tracker.interviews.push({
+      id, job_id: state.selectedJobId, round, starts_at: start, duration_mins: dur, mode,
+      link: join_link || address, contact: '', result: 'Pending',
+      round_type, interviewer, state: 'Scheduled', join_link, address, next_step,
+    })
     const j = jobById(state.selectedJobId)
     if (j) setJobStage(j, 'Interview')
     saveState()
@@ -1454,6 +1590,7 @@ function wireView() {
       const iv = state.tracker.interviews.find((x) => x.id === Number(idStr))
       if (!iv) return
       iv.result = result
+      iv.state = migrateResultToState(result)
       const now = nowS()
       state.tracker.events.push({ id: state.tracker.next_event_id++, job_id: iv.job_id, kind: 'Note', time: now, text: `Interview ${iv.round}: ${result}` })
       if (result === 'Missed') {
@@ -1462,6 +1599,42 @@ function wireView() {
       saveState()
       render()
       showToast(result === 'Missed' ? 'Marked Missed — follow-up added' : `Marked ${result}`)
+    })
+  })
+
+  document.querySelectorAll('[data-resched]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = Number(btn.dataset.resched)
+      const iv = state.tracker.interviews.find((x) => x.id === id)
+      if (!iv) return
+      const newTime = combineLocalDateTime(
+        document.getElementById(`resched-date-${id}`)?.value,
+        document.getElementById(`resched-time-${id}`)?.value,
+      )
+      const reason = (document.getElementById(`resched-reason-${id}`)?.value || '').trim()
+      if (!newTime) {
+        showToast('Pick a valid new date and time')
+        return
+      }
+      if (rescheduleInterview(iv, newTime, reason)) {
+        saveState()
+        render()
+        showToast('Rescheduled — replace old calendar entry')
+      }
+    })
+  })
+
+  document.querySelectorAll('[data-cancel-iv]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = Number(btn.dataset.cancelIv)
+      const iv = state.tracker.interviews.find((x) => x.id === id)
+      if (!iv) return
+      const reason = (document.getElementById(`resched-reason-${id}`)?.value || '').trim()
+      if (cancelInterview(iv, reason)) {
+        saveState()
+        render()
+        showToast('Cancelled — remove old calendar entry')
+      }
     })
   })
 
