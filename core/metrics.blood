@@ -1,0 +1,99 @@
+namespace callback
+
+@derive(Eq, Copy, Show)
+pub struct FunnelCounts {
+    applied: u64 = 0u64
+    screening: u64 = 0u64
+    interview: u64 = 0u64
+    offer: u64 = 0u64
+    jobs_without_history: u64 = 0u64
+}
+
+@derive(Eq, Copy, Show)
+pub struct SourceStats {
+    source: Source
+    jobs: u64 = 0u64
+    interviews: u64 = 0u64
+    offers: u64 = 0u64
+}
+
+fn job_has_history(t: Tracker, job_id: u64) -> bool {
+    for i in 0u64..t.stage_changes.len() {
+        if t.stage_changes[i].job_id == job_id {
+            return true
+        }
+    }
+    false
+}
+
+fn job_reached_stage(t: Tracker, job_id: u64, current: JobStage, target: JobStage) -> bool {
+    if current == target {
+        return true
+    }
+    for i in 0u64..t.stage_changes.len() {
+        let sc = t.stage_changes[i]
+        if sc.job_id == job_id && sc.to_stage == target {
+            return true
+        }
+    }
+    false
+}
+
+/// US-30: Count jobs that reached Applied, Screening, Interview, and Offer
+/// using stage history (to_stage) plus current stage, and flag pre-M1 jobs with no history.
+pub fn Tracker.pipeline_funnel(t: Tracker) -> FunnelCounts {
+    let applied = 0u64
+    let screening = 0u64
+    let interview = 0u64
+    let offer = 0u64
+    let jobs_without_history = 0u64
+
+    for i in 0u64..t.jobs.len() {
+        let j = t.jobs[i]
+        if !job_has_history(t, j.id) {
+            jobs_without_history += 1u64
+        }
+        if job_reached_stage(t, j.id, j.stage, .Applied) {
+            applied += 1u64
+        }
+        if job_reached_stage(t, j.id, j.stage, .Screening) {
+            screening += 1u64
+        }
+        if job_reached_stage(t, j.id, j.stage, .Interview) {
+            interview += 1u64
+        }
+        if job_reached_stage(t, j.id, j.stage, .Offer) {
+            offer += 1u64
+        }
+    }
+    FunnelCounts { applied, screening, interview, offer, jobs_without_history }
+}
+
+fn source_stats_for(t: Tracker, src: Source) -> SourceStats {
+    let jobs = 0u64
+    let interviews = 0u64
+    let offers = 0u64
+    for i in 0u64..t.jobs.len() {
+        let j = t.jobs[i]
+        if j.source == src {
+            jobs += 1u64
+            if job_reached_stage(t, j.id, j.stage, .Interview) {
+                interviews += 1u64
+            }
+            if job_reached_stage(t, j.id, j.stage, .Offer) {
+                offers += 1u64
+            }
+        }
+    }
+    SourceStats { source: src, jobs, interviews, offers }
+}
+
+/// US-31: Return per-source counts of jobs, interviews reached, and offers reached.
+pub fn Tracker.source_results(t: Tracker) -> Vec<SourceStats> {
+    let out = Vec.new<SourceStats>()
+    out.push(source_stats_for(t, .Naukri))
+    out.push(source_stats_for(t, .LinkedIn))
+    out.push(source_stats_for(t, .Referral))
+    out.push(source_stats_for(t, .Other))
+    out
+}

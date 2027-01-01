@@ -1,0 +1,52 @@
+namespace callback
+
+/// US-29: Create or update an offer for a job and move the job's stage to Offer.
+pub fn Tracker.upsert_offer(
+    mut t: Tracker,
+    job_id: u64,
+    fixed_pay: str,
+    variable_pay: str,
+    location: str,
+    work_mode: str,
+    joining_date: str,
+    reply_by: i64,
+    now_s: i64,
+) -> u64 {
+    let _ = t.set_job_stage(job_id, .Offer, now_s)
+    for i in 0u64..t.offers.len() {
+        if t.offers[i].job_id == job_id {
+            t.offers[i].fixed_pay = fixed_pay.clone()
+            t.offers[i].variable_pay = variable_pay.clone()
+            t.offers[i].location = location.clone()
+            t.offers[i].work_mode = work_mode.clone()
+            t.offers[i].joining_date = joining_date.clone()
+            t.offers[i].reply_by = reply_by
+            return t.offers[i].id
+        }
+    }
+    let oid = t.next_offer_id
+    t.next_offer_id += 1u64
+    t.offers.push(Offer {
+        id: oid,
+        job_id,
+        fixed_pay: fixed_pay.clone(),
+        variable_pay: variable_pay.clone(),
+        location: location.clone(),
+        work_mode: work_mode.clone(),
+        joining_date: joining_date.clone(),
+        reply_by,
+    })
+    oid
+}
+
+/// US-29: Return offers whose reply deadline is set (> 0) and not yet passed (>= now_s).
+pub fn Tracker.upcoming_offer_deadlines(t: Tracker, now_s: i64) -> Vec<Offer> {
+    let out = Vec.new<Offer>()
+    for i in 0u64..t.offers.len() {
+        let o = t.offers[i]
+        if o.reply_by > 0 && o.reply_by >= now_s {
+            out.push(o.clone())
+        }
+    }
+    out
+}

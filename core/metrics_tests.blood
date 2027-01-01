@@ -1,0 +1,54 @@
+namespace callback
+
+// US-30: Funnel uses stage history so rejected jobs still count in stages reached
+test "metrics pipeline funnel counts stage history and flags jobs without history" {
+    let t = Tracker.new()
+    // Job 1: full path ending in Rejected (counts in Applied, Screening, Interview)
+    let j1 = t.quick_add(QuickAddInput { company: "Acme", source: .Naukri }, 1000)?
+    let _ = t.set_job_stage(j1, .Saved, 1100)
+    let _ = t.set_job_stage(j1, .Applied, 1200)
+    let _ = t.set_job_stage(j1, .Screening, 1300)
+    let _ = t.set_job_stage(j1, .Interview, 1400)
+    let _ = t.set_job_stage(j1, .Rejected, 1500)
+
+    // Job 2: reached Offer
+    let j2 = t.quick_add(QuickAddInput { company: "Beacon", source: .LinkedIn }, 1000)?
+    let _ = t.set_job_stage(j2, .Applied, 1200)
+    let _ = t.set_job_stage(j2, .Interview, 1300)
+    let _ = t.set_job_stage(j2, .Offer, 1400)
+
+    // Job 3: no stage_changes (pre-M1 style job)
+    let _ = t.quick_add(QuickAddInput { company: "Legacy", source: .Referral }, 1000)?
+
+    let f = t.pipeline_funnel()
+    assert f.applied == 2u64
+    assert f.screening == 2u64
+    assert f.interview == 2u64
+    assert f.offer == 1u64
+    assert f.jobs_without_history == 1u64
+}
+
+// US-31: Source results match hand-checked counts across Naukri, LinkedIn, Referral
+test "metrics source results counts jobs interviews and offers per source" {
+    let t = Tracker.new()
+    let j1 = t.quick_add(QuickAddInput { company: "N1", source: .Naukri }, 1000)?
+    let _ = t.set_job_stage(j1, .Interview, 1200)
+    let _ = t.set_job_stage(j1, .Rejected, 1300)
+
+    let j2 = t.quick_add(QuickAddInput { company: "N2", source: .Naukri }, 1000)?
+    let _ = t.set_job_stage(j2, .Applied, 1100)
+
+    let j3 = t.quick_add(QuickAddInput { company: "L1", source: .LinkedIn }, 1000)?
+    let _ = t.set_job_stage(j3, .Interview, 1200)
+    let _ = t.set_job_stage(j3, .Offer, 1300)
+
+    let _ = t.quick_add(QuickAddInput { company: "R1", source: .Referral }, 1000)?
+
+    let rows = t.source_results()
+    assert rows.len() == 4
+    // Order: Naukri, LinkedIn, Referral, Other
+    assert rows[0].source == .Naukri && rows[0].jobs == 2u64 && rows[0].interviews == 1u64 && rows[0].offers == 0u64
+    assert rows[1].source == .LinkedIn && rows[1].jobs == 1u64 && rows[1].interviews == 1u64 && rows[1].offers == 1u64
+    assert rows[2].source == .Referral && rows[2].jobs == 1u64 && rows[2].interviews == 0u64 && rows[2].offers == 0u64
+    assert rows[3].source == .Other && rows[3].jobs == 0u64
+}
